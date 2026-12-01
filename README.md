@@ -1736,6 +1736,18 @@ odmítat i tam by z lokálně prvního nástroje udělalo nástroj závislý na 
 
 Aktuální stav ukáže `td_sync_status` v poli `copy`.
 
+**Porovnává se owner účtu, ne celá skupina (TODO-496).** Relay od TODO-457
+vrací v `messageCount` součet za všechny ownery účtu, tedy i za shardy
+s obsahem příloh. Ty se do téhle databáze nestahují, takže proti skupinovému
+číslu by byla kopie „pozadu" napořád a `td_create_task` by přestal přidělovat
+kódy úplně. Čte se proto `ownMessageCount` a lokální počet se filtruje na
+ownera účtu. Změřeno 2026-12-01: 4665 lokálně, 4666 za skupinu, rozdíl byl
+obsah jedné přílohy.
+
+`ownerId` je v `evolu_timestamp` **BLOB**: porovnání s řetězcem neodpovídá
+žádnému řádku a vrátí nulu, z níž by vyšlo trvalé odmítání. Proto se sváže
+`ownerIdToOwnerIdBytes` a nula nad neprázdnou tabulkou se čte jako „nevím".
+
 **Sdílené projekty tenhle strážce nemají.** Jejich úkoly patří jinému ownerovi
 s vlastním počtem zpráv a zeptat se na něj chce jeho klíč, ne ten odvozený
 z mnemoniky. Měřit tam app ownera by vypadalo jako pokrytí a nebylo by.

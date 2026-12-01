@@ -6,6 +6,7 @@ import {
   assertCopyCanNumberTasks,
   __resetCopyFreshnessForTests,
   fetchRelayMessageCount,
+  localMessageCount,
   RELAY_USAGE_TIMEOUT_MS,
 } from "./syncFreshness.js";
 
@@ -154,5 +155,91 @@ describe("fetchRelayMessageCount has a bound (TODO-441)", () => {
   it("keeps the bound in step with the tier check", () => {
     expect(RELAY_USAGE_TIMEOUT_MS).toBeGreaterThan(0);
     expect(RELAY_USAGE_TIMEOUT_MS).toBeLessThanOrEqual(5000);
+  });
+});
+
+describe("kopie se poměřuje s ownerem účtu, ne se skupinou (TODO-496)", () => {
+  const MNEMONIC = "abandon ".repeat(23) + "art";
+
+  /**
+   * Relay od TODO-457 vrací v `messageCount` součet za celou skupinu účtu,
+   * tedy včetně shardů s obsahem příloh. Do téhle databáze se shardy
+   * nestahují, takže proti skupinovému číslu je kopie „pozadu" navždy, a tenhle
+   * údaj stojí před každým `td_create_task`.
+   *
+   * Změřeno na produkci 1. 12. 2026: owner účtu 4665 zpráv, shard přílohy
+   * jedna, relay odpověděl 4666, lokálně 4665.
+   */
+  it("čte ownMessageCount, když ho relay posílá", async () => {
+    const fetchSpy = (async () =>
+      ({
+        ok: true,
+        json: async () => ({ messageCount: 4666, ownMessageCount: 4665, groupOwnerCount: 2 }),
+      }) as unknown as Response) as unknown as typeof globalThis.fetch;
+
+    const remote = await fetchRelayMessageCount("owner-1", MNEMONIC, {
+      fetch: fetchSpy,
+      baseUrl: "https://relay.example",
+    });
+
+    expect(remote).toBe(4665);
+    expect(classifyFreshness({ local: 4665, remote })).toBe("caught-up");
+    // A takhle to dopadalo předtím: trvalé „pozadu o jednu zprávu".
+    expect(classifyFreshness({ local: 4665, remote: 4666 })).toBe("behind");
+  });
+
+  it("starší relay bez toho pole je pořád platná odpověď", async () => {
+    const fetchSpy = (async () =>
+      ({ ok: true, json: async () => ({ messageCount: 81_130 }) }) as unknown as Response) as unknown as typeof globalThis.fetch;
+
+    await expect(
+      fetchRelayMessageCount("owner-1", MNEMONIC, { fetch: fetchSpy, baseUrl: "https://relay.example" }),
+    ).resolves.toBe(81_130);
+  });
+
+  it("nesmyslná hodnota je pořád „nevím“, ne nula", async () => {
+    const fetchSpy = (async () =>
+      ({
+        ok: true,
+        json: async () => ({ messageCount: 4666, ownMessageCount: "spousta" }),
+      }) as unknown as Response) as unknown as typeof globalThis.fetch;
+
+    await expect(
+      fetchRelayMessageCount("owner-1", MNEMONIC, { fetch: fetchSpy, baseUrl: "https://relay.example" }),
+    ).resolves.toBeNull();
+  });
+});
+
+describe("localMessageCount se ptá jen na ownera účtu (TODO-496)", () => {
+  /** Kostra Evolu: zachytí, co se do dotazu sváže, a odpoví připravenými řádky. */
+  function fakeEvolu(answers: ReadonlyArray<number>, bound: unknown[]) {
+    let call = 0;
+    return {
+      createQuery: (cb: (db: unknown) => unknown) =>
+        cb({
+          selectFrom: () => ({
+            select: (expr: unknown) => expr,
+          }),
+        }),
+      loadQuery: async () => [{ count: answers[call++] }],
+      bound,
+    };
+  }
+
+  it("bez ownera počítá všechno, jako to dělal dřív", async () => {
+    const evolu = fakeEvolu([4665], []);
+    await expect(localMessageCount(evolu, null)).resolves.toBe(4665);
+  });
+
+  it("nula s neprázdnou tabulkou je „nevím“, ne prázdná kopie", async () => {
+    // Past kolem BLOBu: `ownerId` je blob, porovnání s řetězcem by neodpovídalo
+    // ničemu. Sebejistá nula by odmítla přidělit kód každému dalšímu úkolu.
+    const evolu = fakeEvolu([0, 4665], []);
+    await expect(localMessageCount(evolu, "owner-1")).resolves.toBeNull();
+  });
+
+  it("zatímco nula nad prázdnou databází je poctivá nula", async () => {
+    const evolu = fakeEvolu([0, 0], []);
+    await expect(localMessageCount(evolu, "owner-1")).resolves.toBe(0);
   });
 });
