@@ -1,4 +1,4 @@
-import { kyselySql } from "@evolu/common/local-first";
+import { kyselySql, ownerIdToOwnerIdBytes } from "@evolu/common/local-first";
 import { relayHttpBase } from "../tools/pure.js";
 import { signOwnerRequest } from "./ownerSignature.js";
 
@@ -87,7 +87,14 @@ export async function fetchRelayMessageCount(
     if (!response.ok) return null;
     const raw: unknown = await response.json();
     if (!raw || typeof raw !== "object") return null;
-    const count = (raw as { messageCount?: unknown }).messageCount;
+    // `ownMessageCount`, ne `messageCount`: od TODO-457 je `messageCount`
+    // součet za celou skupinu účtu, tedy včetně shardů s obsahem příloh. Ty se
+    // do téhle databáze nestahují (registrují se až při otevření přílohy),
+    // takže proti skupinovému číslu je kopie „pozadu" navždy — a tenhle údaj
+    // stojí před každým `td_create_task`. Starší relay pole neposílá, tam je
+    // skupina jediný owner a obě čísla jsou si rovna. (TODO-496)
+    const payload = raw as { messageCount?: unknown; ownMessageCount?: unknown };
+    const count = payload.ownMessageCount ?? payload.messageCount;
     return typeof count === "number" && Number.isFinite(count) && count >= 0 ? count : null;
   } catch {
     return null;
@@ -114,19 +121,61 @@ export function incompleteCopyMessage(missing: number | null): string {
  */
 export async function localMessageCount(
   evolu: { createQuery: (cb: (db: unknown) => unknown) => unknown; loadQuery: (q: unknown) => Promise<unknown> },
+  ownerId: string | null,
 ): Promise<number | null> {
   try {
+    // Filtr na ownera účtu, aby obě strany počítaly touž množinu: relay vrací
+    // `ownMessageCount`, tahle databáze může kromě účtu držet i shardy
+    // s obsahem příloh. `ownerId` je BLOB, porovnání s řetězcem by nesedlo na
+    // žádný řádek a vyšla by z toho sebejistá nula. (TODO-496)
+    // `OwnerId` je značkovaný typ, tady ho máme jako prostý řetězec z Evolu.
+    // Nesmyslné id dá krátký buffer místo výjimky, tedy nulu; z té by vyšlo
+    // „kopie je pozadu" a `td_create_task` by odmítal přidělit kód. Proto se
+    // nula níž ověřuje proti počtu bez filtru.
+    const ownerIdBytes =
+      ownerId === null
+        ? null
+        : ownerIdToOwnerIdBytes(ownerId as Parameters<typeof ownerIdToOwnerIdBytes>[0]);
     const query = evolu.createQuery((db: unknown) =>
       (db as { selectFrom: (t: string) => { select: (e: unknown) => unknown } })
         .selectFrom("evolu_timestamp")
-        .select(kyselySql<number>`count(*)`.as("count")),
+        .select(
+          (ownerIdBytes === null
+            ? kyselySql<number>`count(*)`
+            : kyselySql<number>`coalesce(sum(case when "ownerId" = ${ownerIdBytes} then 1 else 0 end), 0)`
+          ).as("count"),
+        ),
     );
     const rows = (await evolu.loadQuery(query)) as ReadonlyArray<{ count?: unknown }>;
     const count = rows[0]?.count;
-    return typeof count === "number" && Number.isFinite(count) ? count : null;
+    if (typeof count !== "number" || !Number.isFinite(count)) return null;
+    // Nula s neprázdnou tabulkou znamená, že filtr nesedl, ne že se nic
+    // nestáhlo. „Nevím" projde dál jako dosud, sebejistá nula by naopak
+    // odmítla přidělit kód každému úkolu.
+    if (count === 0 && ownerIdBytes !== null && (await anyMessagesApplied(evolu))) return null;
+    return count;
   } catch {
     return null;
   }
+}
+
+/**
+ * Drží tahle databáze vůbec nějaké zprávy? (TODO-496)
+ *
+ * Jen kontrola k nule výš, proto bez filtru. Výjimku nechává projít na
+ * volajícího, kde znamená totéž co výjimka v dotazu nad ní.
+ */
+async function anyMessagesApplied(
+  evolu: { createQuery: (cb: (db: unknown) => unknown) => unknown; loadQuery: (q: unknown) => Promise<unknown> },
+): Promise<boolean> {
+  const query = evolu.createQuery((db: unknown) =>
+    (db as { selectFrom: (t: string) => { select: (e: unknown) => unknown } })
+      .selectFrom("evolu_timestamp")
+      .select(kyselySql<number>`count(*)`.as("count")),
+  );
+  const rows = (await evolu.loadQuery(query)) as ReadonlyArray<{ count?: unknown }>;
+  const count = rows[0]?.count;
+  return typeof count === "number" && count > 0;
 }
 
 /**
@@ -159,7 +208,7 @@ export async function assertCopyCanNumberTasks(deps: {
 
   const fetchRemote = deps.fetchRemote ?? ((id: string, m: string) => fetchRelayMessageCount(id, m));
   const [local, remote] = await Promise.all([
-    localMessageCount(deps.evolu),
+    localMessageCount(deps.evolu, deps.ownerId),
     fetchRemote(deps.ownerId, deps.mnemonic),
   ]);
 

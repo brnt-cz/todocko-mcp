@@ -216,7 +216,7 @@ async function copyFreshness(): Promise<{
   const ownerId = getAppOwnerId();
   const mnemonic = process.env.TODOCKO_MNEMONIC;
   const local = evolu
-    ? await localMessageCount(evolu as unknown as Parameters<typeof localMessageCount>[0])
+    ? await localMessageCount(evolu as unknown as Parameters<typeof localMessageCount>[0], ownerId)
     : null;
   const remote = ownerId && mnemonic ? await fetchRelayMessageCount(ownerId, mnemonic) : null;
   return {
