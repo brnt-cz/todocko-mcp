@@ -130,7 +130,7 @@ The installer will:
 
 3. Restart Claude Desktop / Claude Code
 
-## Available Tools (161)
+## Available Tools (162)
 
 ### Projects
 
@@ -458,6 +458,7 @@ What users send from the app: bug reports, feature requests, notes. Listing and 
 |------|-------------|
 | `td_list_user_messages` | List messages users have sent from the app (bug reports, feature requests, notes). |
 | `td_submit_user_message` | Send a message to the Todocko admins (bug report, feature request or note), the same way the app's feedback form does. |
+| `td_reply_user_message` | Reply in the thread of one user message. Admin owner, or the verified sender of that message. |
 | `td_delete_user_message` | Delete one user message from the relay. |
 
 ### Analytics & Reports
@@ -1075,7 +1076,7 @@ Instalátor:
 
 3. Restartujte Claude Desktop / Claude Code
 
-## Dostupné nástroje (161)
+## Dostupné nástroje (162)
 
 ### Projekty
 
@@ -1431,6 +1432,7 @@ mnemoniku. Odesílání relay nechává nepřihlášené, stejně jako formulá�
 |---------|-------|
 | `td_list_user_messages` | Výpis zpráv od uživatelů (jen admin owner) |
 | `td_submit_user_message` | Odeslání zprávy adminům (hlášení vady, návrh, vzkaz) |
+| `td_reply_user_message` | Odpověď do vlákna zprávy (admin owner, nebo ověřený odesílatel té zprávy) |
 | `td_delete_user_message` | Smazání zprávy na relayi (jen admin owner, tvrdé smazání) |
 
 ### Analytika a přehledy

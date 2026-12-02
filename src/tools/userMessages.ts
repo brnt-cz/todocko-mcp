@@ -13,8 +13,12 @@ import { signOwnerRequest } from "../utils/ownerSignature.js";
  *
  * Listing and deleting are admin-owner only and, since TODO-90 H2, are not
  * satisfied by knowing an ownerId: the relay wants an Ed25519 signature and
- * derives the admin check from the verified signer. Submitting is deliberately
- * unauthenticated on the relay, so it needs no signature here either.
+ * derives the admin check from the verified signer.
+ *
+ * Submitting is signed too since TODO-498. The relay still accepts it
+ * unsigned, but only a signed message has a provable sender, and only a
+ * message with a provable sender can become a thread: the reply is delivered
+ * by senderOwnerId, which without a signature is merely a claim.
  */
 
 function baseUrl(): string {
@@ -26,7 +30,11 @@ function baseUrl(): string {
  * built once and used verbatim: it is part of the signed payload, so a path
  * assembled twice is a signature that will not verify.
  */
-async function signedFetch(method: "GET" | "DELETE", path: string): Promise<Response> {
+async function signedFetch(
+  method: "GET" | "DELETE" | "POST",
+  path: string,
+  body?: unknown,
+): Promise<Response> {
   const ownerId = getAppOwnerId();
   if (!ownerId) {
     throw new Error("Evolu is not initialized yet, so there is no owner to sign as");
@@ -36,10 +44,14 @@ async function signedFetch(method: "GET" | "DELETE", path: string): Promise<Resp
     throw new Error("TODOCKO_MNEMONIC is required to sign an owner-authenticated request");
   }
 
-  const headers = await signOwnerRequest(ownerId, mnemonic, method, path);
+  // The body is part of the signed payload, so it must be serialised once and
+  // sent verbatim: stringifying twice is a signature that will not verify.
+  const payload = body === undefined ? "" : JSON.stringify(body);
+  const headers = await signOwnerRequest(ownerId, mnemonic, method, path, payload);
   return fetch(`${baseUrl()}${path}`, {
     method,
     headers: { "Content-Type": "application/json", ...headers },
+    ...(payload ? { body: payload } : {}),
   });
 }
 
@@ -97,6 +109,19 @@ export const userMessageTools: Tool[] = [
     },
   },
   {
+    name: "td_reply_user_message",
+    description:
+      "Reply in the thread of one user message. Signed with the configured mnemonic; the relay accepts it from an admin owner or from the verified sender of that message, and takes the author from the signature. A message submitted without a signature has no provable sender and cannot be replied to on their behalf.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Message ID (required)" },
+        body: { type: "string", description: "Reply text (required)" },
+      },
+      required: ["id", "body"],
+    },
+  },
+  {
     name: "td_delete_user_message",
     description:
       "Delete one user message from the relay. Admin owners only; the request is signed with the configured mnemonic. This is a hard delete on the relay, not a soft one.",
@@ -119,6 +144,8 @@ export async function handleUserMessageTool(
       return listUserMessages(args as { type?: string; limit?: number });
     case "td_submit_user_message":
       return submitUserMessage(args as { title: string; body?: string; type?: string });
+    case "td_reply_user_message":
+      return replyToUserMessage(args as { id: string; body: string });
     case "td_delete_user_message":
       return deleteUserMessage(args as { id: string });
     default:
@@ -162,21 +189,39 @@ async function submitUserMessage(args: { title: string; body?: string; type?: st
     throw new Error("Evolu is not initialized yet, so there is no sender id to send");
   }
 
-  const response = await fetch(`${baseUrl()}/api/messages`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      senderOwnerId: ownerId,
-      title: args.title,
-      body: args.body,
-      type: args.type || "message",
-    }),
+  const response = await signedFetch("POST", "/api/messages", {
+    senderOwnerId: ownerId,
+    title: args.title,
+    body: args.body,
+    type: args.type || "message",
   });
   if (!response.ok) {
     throw new Error(`Relay API error ${response.status}: ${await response.text().catch(() => "")}`);
   }
 
   return { success: true, message: (await response.json()) as unknown };
+}
+
+async function replyToUserMessage(args: { id: string; body: string }) {
+  const text = (args.body ?? "").trim();
+  if (!text) {
+    throw new Error("The reply body is empty, so there is nothing to append to the thread");
+  }
+
+  const path = `/api/messages/${encodeURIComponent(args.id)}/reply`;
+  const response = await signedFetch("POST", path, { body: text });
+  if (response.status === 403) {
+    // The relay answers the same for a foreign thread and for one that does
+    // not exist, so that the difference cannot be used to probe ids.
+    throw new Error(
+      `Not allowed to reply to ${args.id}: this owner is neither an admin owner nor the verified sender of that message, or the message does not exist`,
+    );
+  }
+  if (!response.ok) {
+    throw new Error(explainAuthFailure(response.status, await response.text().catch(() => "")));
+  }
+
+  return { success: true, messageId: args.id, reply: (await response.json()) as unknown };
 }
 
 async function deleteUserMessage(args: { id: string }) {
