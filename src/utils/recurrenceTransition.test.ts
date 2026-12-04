@@ -77,3 +77,44 @@ describe("what gets written", () => {
     }
   });
 });
+
+describe("konec opakování (TODO-506)", () => {
+  it("poslední kolo nezačne další, když by termín padl za konec", () => {
+    // Situace z hlášení u OXY-3: měsíční opakování, termín 6. 12., konec
+    // 7. 12., odškrtnuto 4. 12. Dnešek je před koncem, ale další kolo by
+    // vyšlo na 6. 1., tedy měsíc za limitem.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 4));
+    try {
+      expect(
+        onMarkedDone({
+          recurrenceType: "monthly",
+          recurrenceInterval: 1,
+          recurrenceDay: 6,
+          recurrenceEndDate: "2026-12-07",
+          deadline: "2026-12-06",
+        }),
+      ).toEqual({ kind: "expired" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("kolo, které se do okna ještě vejde, proběhne", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 4));
+    try {
+      expect(
+        onMarkedDone({
+          recurrenceType: "monthly",
+          recurrenceInterval: 1,
+          recurrenceDay: 6,
+          recurrenceEndDate: "2026-12-31",
+          deadline: "2026-11-06",
+        }),
+      ).toEqual({ kind: "reset", nextDeadline: "2026-12-06" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

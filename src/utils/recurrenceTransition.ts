@@ -32,13 +32,16 @@ export type DoneOutcome =
  */
 export function onMarkedDone(task: RecurrenceFields): DoneOutcome {
   if (!isRecurring(task.recurrenceType)) return { kind: "not-recurring" };
-  if (isRecurrenceExpired(task.recurrenceEndDate)) return { kind: "expired" };
+  // Nejdřív termín dalšího kola, teprve pak rozhodnutí: konec opakování je
+  // hranice pro výskyty, a jestli ji překročí, se bez spočítaného termínu
+  // poznat nedá. (TODO-506)
   const nextDeadline = calculateNextDeadline(
     task.deadline,
     task.recurrenceType as RecurrenceType,
     task.recurrenceInterval ?? 1,
     task.recurrenceDay,
   );
+  if (isRecurrenceExpired(task.recurrenceEndDate, nextDeadline)) return { kind: "expired" };
   return { kind: "reset", nextDeadline };
 }
 

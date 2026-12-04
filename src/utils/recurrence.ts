@@ -130,17 +130,37 @@ export function calculateNextDeadline(
 }
 
 /**
+ * Skončilo opakování? Rozhoduje **příští výskyt**, ne okamžik dokončení.
+ * (TODO-506)
+ *
+ * Konec opakování je hranice pro termíny, ne pro to, kdy člověk odškrtne
+ * poslední kolo. Dřív se porovnával jen dnešek, a to opakování pustilo za
+ * hranici: měsíční úkol s termínem 6. 12. a koncem 7. 12. se 4. 12. odškrtl,
+ * kontrola prošla, protože dnešek je před koncem, a další termín vyšel na
+ * 6. 1., tedy měsíc za limitem.
+ *
+ * Dnešek se kontroluje dál jako druhá podmínka: úkol dokončený dlouho po konci
+ * okna nemá začínat další kolo.
+ *
+ * Tatáž oprava je v appce; obě kopie té funkce měly stejnou vadu.
+ *
  * Check if recurrence has expired (end date reached).
  * @param recurrenceEndDate - ISO date string of recurrence end date (or null for no end)
  * @returns true if recurrence has expired
  */
-export function isRecurrenceExpired(recurrenceEndDate: string | null): boolean {
+export function isRecurrenceExpired(
+  recurrenceEndDate: string | null,
+  nextOccurrence: string | null = null,
+): boolean {
   if (!recurrenceEndDate) return false
-  const endDate = new Date(recurrenceEndDate)
-  const today = new Date()
-  const todayNormalized = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-  const endNormalized = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate())
-  return todayNormalized > endNormalized
+  const endNormalized = startOfDay(new Date(recurrenceEndDate))
+  if (startOfDay(new Date()) > endNormalized) return true
+  if (!nextOccurrence) return false
+  return startOfDay(new Date(nextOccurrence)) > endNormalized
+}
+
+function startOfDay(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate())
 }
 
 /**
