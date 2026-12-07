@@ -189,15 +189,78 @@ export function relayHttpBase(raw: string | undefined): string {
 /** Max decoded attachment size accepted by upload tools (memory/DB DoS guard, TODO-190). */
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
+/**
+ * What one plan allows, ported from the app's `getTierLimits`. (TODO-524)
+ *
+ * MCP knew two numbers out of fourteen, and neither of them was about
+ * attachments: its only ceiling was the flat 25 MB above, so an agent could
+ * upload a file into a free account that the app would never have offered,
+ * and then sync it to the relay and to every device.
+ */
+export interface TierLimits {
+  readonly maxProjects: number | null;
+  readonly maxActiveTasks: number | null;
+  readonly maxAttachments: number;
+  readonly maxAttachmentSizeBytes: number;
+}
+
+const FREE_LIMITS: TierLimits = {
+  maxProjects: 1, maxActiveTasks: 50, maxAttachments: 3, maxAttachmentSizeBytes: 100 * 1024,
+};
+const PRO_LIMITS: TierLimits = {
+  maxProjects: null, maxActiveTasks: null, maxAttachments: 5, maxAttachmentSizeBytes: 500 * 1024,
+};
+const ENTERPRISE_LIMITS: TierLimits = {
+  maxProjects: null, maxActiveTasks: null, maxAttachments: 10, maxAttachmentSizeBytes: 2 * 1024 * 1024,
+};
+
+/** Same mapping as the app, including `admin` and the `personal` alias. */
+export function getTierLimits(tier: string | null | undefined): TierLimits {
+  if (tier === "enterprise" || tier === "admin") return ENTERPRISE_LIMITS;
+  if (tier === "pro" || tier === "personal") return PRO_LIMITS;
+  return FREE_LIMITS;
+}
+
+/** Decoded size of a base64 payload, give or take the padding. */
+export function approxDecodedBytes(base64: string): number {
+  // 4 base64 chars ≈ 3 bytes; ignore padding for the estimate.
+  return Math.floor((base64.length * 3) / 4);
+}
+
 /** Reject an attachment whose base64 `content` decodes to more than the allowed size. */
 export function assertAttachmentSize(base64: string): void {
-  // 4 base64 chars ≈ 3 bytes; ignore padding for the estimate.
-  const approxBytes = Math.floor((base64.length * 3) / 4);
+  const approxBytes = approxDecodedBytes(base64);
   if (approxBytes > MAX_ATTACHMENT_BYTES) {
     throw new Error(
       `Attachment too large: ~${Math.round(approxBytes / 1024 / 1024)} MB (max ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB).`,
     );
   }
+}
+
+/**
+ * The plan's own ceiling, on top of the flat one.
+ *
+ * `tier` of `undefined` means the tier could not be read, and then this says
+ * nothing: an unread tier is not a downgrade, which is the rule the app
+ * learned the hard way when a relay outage capped paying users at free
+ * limits. (app TODO-193)
+ */
+export function tierAttachmentRefusal(
+  base64: string,
+  tier: string | null | undefined,
+  existingCount: number,
+  tierKnown: boolean,
+): string | null {
+  if (!tierKnown) return null;
+  const limits = getTierLimits(tier);
+  const bytes = approxDecodedBytes(base64);
+  if (bytes > limits.maxAttachmentSizeBytes) {
+    return `Attachment too large for this plan: ~${Math.round(bytes / 1024)} kB, the plan allows ${Math.round(limits.maxAttachmentSizeBytes / 1024)} kB.`;
+  }
+  if (existingCount >= limits.maxAttachments) {
+    return `This task already has ${existingCount} attachments, the plan allows ${limits.maxAttachments}.`;
+  }
+  return null;
 }
 
 /**

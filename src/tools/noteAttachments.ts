@@ -1,5 +1,6 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { assertRowExists } from "./pure.js";
+import { assertRowExists, tierAttachmentRefusal, safeLoadQuery } from "./pure.js";
+import { readOwnerTier } from "./tierWarning.js";
 import { NonEmptyTrimmedString100, Int } from "@evolu/common";
 import {
   SQLITE_TRUE,
@@ -129,6 +130,21 @@ async function uploadNoteAttachment(
     throw new Error("Filename must be 100 characters or less");
   }
   assertAttachmentSize(fileContent);
+
+  // Same plan ceiling as a task attachment. (TODO-524)
+  const { known, tier } = await readOwnerTier(evolu);
+  if (known) {
+    const existingQuery = evolu.createQuery((db: any) =>
+      db
+        .selectFrom("localNoteAttachment")
+        .select(["id"])
+        .where("noteId", "=", args.noteId as never)
+        .where("isDeleted", "is not", SQLITE_TRUE)
+    );
+    const existing = await safeLoadQuery(evolu, existingQuery);
+    const refusal = tierAttachmentRefusal(fileContent, tier, existing.length, true);
+    if (refusal) throw new Error(refusal);
+  }
 
   // Verify note exists
   const noteQuery = evolu.createQuery((db: any) =>

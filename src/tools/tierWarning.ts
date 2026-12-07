@@ -20,6 +20,35 @@ function baseUrl(): string {
  * A successful response with `tier: null` DOES mean free — that is how a genuinely
  * free owner is reported, matching getTierLimits() in the app.
  */
+/**
+ * The owner's plan, or "not known". (TODO-524)
+ *
+ * `known: false` is the relay being unreachable or slow, and callers must
+ * then do nothing: an unread tier is not a downgrade (app TODO-193). A
+ * successful answer carrying `tier: null` is a genuinely free owner.
+ */
+export async function readOwnerTier(
+  evolu: EvoluInstance,
+): Promise<{ known: boolean; tier: string | null }> {
+  try {
+    const owner = await Promise.race([
+      Promise.resolve(evolu.appOwner),
+      new Promise<null>((res) => setTimeout(() => res(null), 2000)),
+    ]);
+    const ownerId = (owner as { id?: string } | null)?.id;
+    if (!ownerId) return { known: false, tier: null };
+
+    const response = await fetch(`${baseUrl()}/api/owner-tier/${ownerId}`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return { known: false, tier: null };
+    const body = (await response.json()) as { tier?: string | null };
+    return { known: true, tier: body.tier ?? null };
+  } catch {
+    return { known: false, tier: null };
+  }
+}
+
 async function isFreeOwner(evolu: EvoluInstance): Promise<boolean | null> {
   try {
     const owner = await Promise.race([

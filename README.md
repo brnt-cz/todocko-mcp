@@ -787,6 +787,18 @@ npm test
 TODOCKO_MNEMONIC="your phrase" npm start
 ```
 
+### Attachments follow the plan
+
+Uploads are refused above the plan's ceiling, the same table the app uses:
+100 kB and 3 per task on free, 500 kB and 5 on pro, 2 MB and 10 on
+enterprise, on top of a flat 25 MB memory guard. MCP used to know only the
+flat number, so an agent could put a file into a free account that the app
+would never have offered and then sync it everywhere. (TODO-524)
+
+When the tier cannot be read - relay down or slow - nothing is refused. An
+unread tier is not a downgrade; the app learned that when a relay outage
+capped paying users at free limits.
+
 ### Parity with the app
 
 The app's schema and its synced settings are mirrored here, and the two drift
@@ -1861,6 +1873,18 @@ npm test
 # Ruční spuštění
 TODOCKO_MNEMONIC="vaše fráze" npm start
 ```
+
+### Přílohy drží tarif
+
+Upload se odmítne nad stropem tarifu, podle téže tabulky jako v aplikaci:
+free 100 kB a 3 na úkol, pro 500 kB a 5, enterprise 2 MB a 10, nad tím
+plošná pojistka 25 MB kvůli paměti. MCP znalo jen to plošné číslo, takže
+agent mohl do free účtu nahrát soubor, který by appka nikdy nenabídla, a
+rozesynchronizovat ho všude. (TODO-524)
+
+Když tarif nejde přečíst, tedy relay je mimo nebo pomalá, se neodmítá nic.
+Nenačtený tarif není downgrade; appku to stálo to, že výpadek relaye srazil
+platící uživatele na free limity.
 
 ### Parita s aplikací
 
