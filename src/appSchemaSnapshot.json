@@ -1,0 +1,409 @@
+{
+  "_comment": "Generated from the app's schema by scripts/update-schema-snapshot.ts. Do not edit by hand; run npm run schema:snapshot.",
+  "generatedAt": "2026-12-07",
+  "appCommit": "06f4e9a",
+  "AppOwner": {
+    "user": [
+      "avatarUrl",
+      "color",
+      "email",
+      "id",
+      "name",
+      "passwordHash",
+      "role",
+      "theme"
+    ],
+    "projectRef": [
+      "code",
+      "color",
+      "iconData",
+      "iconMimeType",
+      "id",
+      "isArchived",
+      "isHiddenFromFilters",
+      "isOwner",
+      "joinedAt",
+      "name",
+      "ownerSecret",
+      "permission",
+      "projectId",
+      "sharedOwnerId",
+      "writeKey"
+    ],
+    "project": [
+      "code",
+      "color",
+      "deletedAt",
+      "id",
+      "isArchived",
+      "isHiddenFromFilters",
+      "name",
+      "position"
+    ],
+    "task": [
+      "assigneeId",
+      "blockedReason",
+      "completedAt",
+      "deadline",
+      "deletedAt",
+      "deploymentStageId",
+      "description",
+      "estimate",
+      "id",
+      "isBlocked",
+      "isOnProduction",
+      "name",
+      "originalCreatedAt",
+      "parentTaskId",
+      "position",
+      "priority",
+      "projectId",
+      "recurrenceDay",
+      "recurrenceEndDate",
+      "recurrenceInterval",
+      "recurrenceType",
+      "scheduledDate",
+      "sprintNumber",
+      "status",
+      "title"
+    ],
+    "tag": [
+      "color",
+      "id",
+      "isDefault",
+      "name",
+      "projectId"
+    ],
+    "taskTag": [
+      "id",
+      "tagId",
+      "taskId"
+    ],
+    "projectIcon": [
+      "data",
+      "id",
+      "mimeType",
+      "projectId"
+    ],
+    "attachment": [
+      "contentShard",
+      "data",
+      "filename",
+      "id",
+      "mimeType",
+      "size",
+      "taskId"
+    ],
+    "attachmentChunk": [
+      "attachmentId",
+      "bytes",
+      "id",
+      "index"
+    ],
+    "worklog": [
+      "description",
+      "durationMinutes",
+      "id",
+      "loggedAt",
+      "taskId",
+      "userId"
+    ],
+    "taskLink": [
+      "id",
+      "linkType",
+      "sourceTaskId",
+      "targetTaskId"
+    ],
+    "deploymentStage": [
+      "color",
+      "id",
+      "name",
+      "position",
+      "projectId"
+    ],
+    "repositoryLink": [
+      "id",
+      "label",
+      "position",
+      "projectId",
+      "type",
+      "url"
+    ],
+    "savedView": [
+      "filters",
+      "icon",
+      "id",
+      "isBuiltIn",
+      "name",
+      "position"
+    ],
+    "kanbanColumn": [
+      "color",
+      "icon",
+      "id",
+      "isDefault",
+      "name",
+      "position",
+      "showInKanban",
+      "slug",
+      "wipLimit"
+    ],
+    "activityLog": [
+      "action",
+      "actorId",
+      "entityType",
+      "field",
+      "id",
+      "metadata",
+      "newValue",
+      "oldValue",
+      "taskId"
+    ],
+    "localProjectNote": [
+      "content",
+      "id",
+      "isDoc",
+      "parentDocId",
+      "position",
+      "projectId",
+      "title"
+    ],
+    "localNoteAttachment": [
+      "data",
+      "filename",
+      "id",
+      "mimeType",
+      "noteId",
+      "size"
+    ],
+    "checklistItem": [
+      "id",
+      "isChecked",
+      "position",
+      "taskId",
+      "title"
+    ],
+    "taskTemplate": [
+      "checklistItems",
+      "description",
+      "estimate",
+      "id",
+      "name",
+      "position",
+      "priority",
+      "projectId",
+      "tagIds",
+      "taskName"
+    ],
+    "taskComment": [
+      "content",
+      "id",
+      "taskId",
+      "userId"
+    ],
+    "mention": [
+      "id",
+      "isRead",
+      "mentionedByUserId",
+      "mentionedUserId",
+      "sourceId",
+      "sourceType",
+      "taskId"
+    ],
+    "notificationRead": [
+      "id",
+      "kind",
+      "notificationId"
+    ],
+    "appSetting": [
+      "id",
+      "key",
+      "value"
+    ],
+    "shareInvite": [
+      "id",
+      "permission",
+      "sharedOwnerId"
+    ],
+    "memberGrant": [
+      "id",
+      "memberAppOwnerId",
+      "permission",
+      "sharedOwnerId"
+    ]
+  },
+  "Project": {
+    "project": [
+      "autoApproveMembers",
+      "code",
+      "color",
+      "deletedAt",
+      "id",
+      "isArchived",
+      "isHiddenFromFilters",
+      "name",
+      "position"
+    ],
+    "projectMember": [
+      "id",
+      "inviteProof",
+      "isBlocked",
+      "isKicked",
+      "isPending",
+      "joinedAt",
+      "permission",
+      "projectId",
+      "userAppOwnerId",
+      "userAvatarUrl",
+      "userColor",
+      "userName"
+    ],
+    "task": [
+      "assigneeId",
+      "blockedReason",
+      "completedAt",
+      "deadline",
+      "deletedAt",
+      "deploymentStageId",
+      "description",
+      "estimate",
+      "id",
+      "isBlocked",
+      "isOnProduction",
+      "name",
+      "originalCreatedAt",
+      "parentTaskId",
+      "position",
+      "priority",
+      "projectId",
+      "recurrenceDay",
+      "recurrenceEndDate",
+      "recurrenceInterval",
+      "recurrenceType",
+      "scheduledDate",
+      "sprintNumber",
+      "status",
+      "title"
+    ],
+    "tag": [
+      "color",
+      "id",
+      "isDefault",
+      "name",
+      "projectId"
+    ],
+    "taskTag": [
+      "id",
+      "tagId",
+      "taskId"
+    ],
+    "projectIcon": [
+      "data",
+      "id",
+      "mimeType",
+      "projectId"
+    ],
+    "attachment": [
+      "data",
+      "filename",
+      "id",
+      "mimeType",
+      "size",
+      "taskId"
+    ],
+    "attachmentChunk": [
+      "attachmentId",
+      "bytes",
+      "id",
+      "index"
+    ],
+    "worklog": [
+      "description",
+      "durationMinutes",
+      "id",
+      "loggedAt",
+      "taskId",
+      "userId"
+    ],
+    "taskLink": [
+      "id",
+      "linkType",
+      "sourceTaskId",
+      "targetTaskId"
+    ],
+    "deploymentStage": [
+      "color",
+      "id",
+      "name",
+      "position",
+      "projectId"
+    ],
+    "repositoryLink": [
+      "id",
+      "label",
+      "position",
+      "projectId",
+      "type",
+      "url"
+    ],
+    "projectNote": [
+      "content",
+      "createdBy",
+      "id",
+      "isDoc",
+      "parentDocId",
+      "position",
+      "projectId",
+      "title"
+    ],
+    "noteAttachment": [
+      "data",
+      "filename",
+      "id",
+      "mimeType",
+      "noteId",
+      "size"
+    ],
+    "checklistItem": [
+      "id",
+      "isChecked",
+      "position",
+      "taskId",
+      "title"
+    ],
+    "taskComment": [
+      "content",
+      "id",
+      "taskId",
+      "userId"
+    ],
+    "activityLog": [
+      "action",
+      "actorId",
+      "entityType",
+      "field",
+      "id",
+      "metadata",
+      "newValue",
+      "oldValue",
+      "taskId"
+    ]
+  },
+  "syncedSettingKeys": [
+    "todocko_agent_status",
+    "todocko_date_format",
+    "todocko_deadline_notify_hours",
+    "todocko_dependency_graph",
+    "todocko_first_day_of_week",
+    "todocko_hide_done_after_days",
+    "todocko_last_export",
+    "todocko_locale",
+    "todocko_project_icons_in_filters",
+    "todocko_project_icons_on_tasks",
+    "todocko_project_mode",
+    "todocko_sprint_duration",
+    "todocko_sprint_start",
+    "todocko_subtasks_enabled",
+    "todocko_workload_capacity_hours"
+  ]
+}

@@ -787,6 +787,30 @@ npm test
 TODOCKO_MNEMONIC="your phrase" npm start
 ```
 
+### Parity with the app
+
+The app's schema and its synced settings are mirrored here, and the two drift
+silently: a table the app adds is a table MCP writes into nowhere. Two tests
+compare them, `schemaParity.test.ts` and `appSettings.test.ts`.
+
+They used to read the app's source from a sibling checkout and skip (or, worse,
+`return` and report a pass) when it was absent. CI checks out only this
+repository, so **both were dead in CI for eighteen days** while `projectIcon`
+and two settings keys drifted. (TODO-510)
+
+They now compare against **`src/appSchemaSnapshot.json`**, which is committed
+here and therefore checked everywhere. The app is a private repository and this
+one is public, so its CI cannot check the app out: a token with read access to
+private source does not belong in a public workflow.
+
+The snapshot can go stale, so two guards hold it: where both checkouts exist it
+is compared against the app's live source, and a snapshot older than 45 days
+fails on its own. Refresh it from a machine that has both:
+
+```bash
+npm run schema:snapshot          # sibling checkout, or TODOCKO_APP_DIR=/path/to/todocko
+```
+
 ### Tests
 
 Vitest. **The suite runs in CI** (`ci.yml`, on pushes and
@@ -1836,6 +1860,31 @@ npm test
 
 # Ruční spuštění
 TODOCKO_MNEMONIC="vaše fráze" npm start
+```
+
+### Parita s aplikací
+
+Schéma aplikace a její synchronizovaná nastavení jsou tu zrcadlená a obojí se
+rozchází tiše: tabulka, kterou appka přidá, je tabulka, do které MCP zapisuje
+naprázdno. Porovnávají to dva testy, `schemaParity.test.ts` a
+`appSettings.test.ts`.
+
+Dřív četly zdroj aplikace ze sousední složky a při její nepřítomnosti
+přeskočily, nebo hůř, udělaly `return` a vykázaly se jako prošlé. CI checkoutuje
+jen tenhle repozitář, takže **oba byly v CI osmnáct dní mrtvé**, zatímco se
+rozešel `projectIcon` a dva klíče nastavení. (TODO-510)
+
+Porovnává se proto proti **`src/appSchemaSnapshot.json`**, který leží v repu a
+kontroluje se tedy všude. Aplikace je privátní repozitář a tenhle je veřejný,
+takže ji její CI checkoutovat nemůže: token se čtecím přístupem k privátnímu
+zdroji do veřejného workflow nepatří.
+
+Snapshot může zestárnout, takže ho drží dvě pojistky: tam, kde jsou oba
+checkouty, se porovná proti živému zdroji aplikace, a snapshot starší než
+45 dní spadne sám. Obnovuje se ze stroje, který má obojí:
+
+```bash
+npm run schema:snapshot          # sousední složka, nebo TODOCKO_APP_DIR=/cesta/k/todocko
 ```
 
 ### Testy

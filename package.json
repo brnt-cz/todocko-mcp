@@ -25,7 +25,8 @@
     "dev": "tsc --watch",
     "start": "node dist/index.js",
     "test": "vitest run",
-    "probe": "node probe/evolu-runtime.mjs"
+    "probe": "node probe/evolu-runtime.mjs",
+    "schema:snapshot": "node --experimental-strip-types scripts/update-schema-snapshot.ts"
   },
   "keywords": [
     "mcp",
