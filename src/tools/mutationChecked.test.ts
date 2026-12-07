@@ -57,3 +57,38 @@ describe("every write checks whether it wrote", () => {
     expect(dropped()).toEqual([]);
   });
 });
+
+
+/**
+ * A bulk write must learn whether its batch was stored. (TODO-523)
+ *
+ * `waitForSync()` on its own is a delay. It cannot tell a stored batch from
+ * a refused one, so the two personal bulk tools answered `successCount: 20`
+ * for twenty writes that never landed - the shared twin has armed its batch
+ * from a waiter since TODO-434.
+ */
+describe("bulk task writes are armed with a waiter", () => {
+  const BULK = ["bulkUpdateTasks", "bulkDeleteTasks"];
+
+  function bodyOf(name: string): string {
+    const text = readFileSync(resolve(TOOLS_DIR, "tasks.ts"), "utf-8");
+    const start = text.search(new RegExp(`^(?:export )?async function ${name}\\s*\\(`, "m"));
+    expect(start, `${name} is gone`).toBeGreaterThan(-1);
+    const end = text.indexOf("\n}\n", start);
+    return text.slice(start, end === -1 ? undefined : end);
+  }
+
+  for (const name of BULK) {
+    it(`${name} passes onError to its mutation`, () => {
+      const body = bodyOf(name);
+      expect(body).toMatch(/const waiter = createMutationWaiter\(\)/);
+      expect(body).toMatch(/onError: waiter\.onError/);
+      expect(body).toMatch(/await waiter\.waitForSync\(\)/);
+    });
+  }
+
+  it("the detector notices a bulk write that only delays", () => {
+    const bad = 'async function bulkThing(evolu, args) {\n  evolu.update("task", {});\n  await waitForSync();\n}';
+    expect(/onError: waiter\.onError/.test(bad)).toBe(false);
+  });
+});

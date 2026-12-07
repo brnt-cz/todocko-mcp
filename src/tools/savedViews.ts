@@ -131,6 +131,12 @@ async function updateSavedView(
 }
 
 async function deleteSavedView(evolu: EvoluInstance, args: { id: string }) {
+  // An unknown id used to be reported as deleted, and v8's update() would
+  // have inserted a phantom row under it that syncs to every device. The
+  // shared twins got this guard in TODO-434; the personal ones did not, and
+  // the test only looked at names starting with deleteShared. (TODO-523)
+  await assertRowExists(evolu, "savedView", args.id, "Saved view");
+
   const waiter = createMutationWaiter();
   assertMutation("deleteSavedView", evolu.update("savedView", { id: args.id as SavedViewId, isDeleted: SQLITE_TRUE } as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
   await waiter.waitForSync();

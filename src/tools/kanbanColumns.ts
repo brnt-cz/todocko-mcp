@@ -155,6 +155,12 @@ async function updateKanbanColumn(
 }
 
 async function deleteKanbanColumn(evolu: EvoluInstance, args: { id: string }) {
+  // An unknown id used to be reported as deleted, and v8's update() would
+  // have inserted a phantom row under it that syncs to every device. The
+  // shared twins got this guard in TODO-434; the personal ones did not, and
+  // the test only looked at names starting with deleteShared. (TODO-523)
+  await assertRowExists(evolu, "kanbanColumn", args.id, "Column");
+
   const waiter = createMutationWaiter();
   assertMutation("deleteKanbanColumn", evolu.update("kanbanColumn", { id: args.id as KanbanColumnId, isDeleted: SQLITE_TRUE } as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
   await waiter.waitForSync();

@@ -1,4 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { assertRowExists } from "./pure.js";
 import { NonEmptyTrimmedString100, Int } from "@evolu/common";
 import { SQLITE_TRUE, type TaskId, type AttachmentId, type EvoluInstance } from "../evolu.js";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
@@ -263,6 +264,12 @@ async function deleteAttachment(
   evolu: EvoluInstance,
   args: { id: string }
 ) {
+  // An unknown id used to be reported as deleted, and v8's update() would
+  // have inserted a phantom row under it that syncs to every device. The
+  // shared twins got this guard in TODO-434; the personal ones did not, and
+  // the test only looked at names starting with deleteShared. (TODO-523)
+  await assertRowExists(evolu, "attachment", args.id, "Attachment");
+
   // Obsah ve shardu se maže smazáním celého ownera, tady i na relayi: to je
   // jediný způsob, jak místo opravdu uvolnit. Přepsat kusy by uvolnilo jen
   // tenhle stroj a relay by si obsah nechala navždy. (TODO-450)
