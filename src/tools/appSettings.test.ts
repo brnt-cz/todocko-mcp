@@ -1,10 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "fs";
-import { join, dirname } from "path";
-import { fileURLToPath } from "url";
 import { createIdFromString } from "@evolu/common";
 import { appSettingRowId } from "../evolu.js";
 import { appSettingTools } from "./appSettings.js";
+import snapshot from "../appSchemaSnapshot.json" with { type: "json" };
+import { findAppDb, appIsPresent, parseSyncedSettingKeys } from "../appSchemaParse.ts";
 
 /**
  * Nastavení účtu v MCP (TODO-415).
@@ -31,31 +30,31 @@ describe("id řádku se odvozuje z klíče", () => {
 });
 
 describe("výčet klíčů drží krok s aplikací", () => {
-  it("nabízí přesně ty klíče, které appka synchronizuje", () => {
-    /*
-     * Čte se zdroj aplikace vedle, protože rozejít se dá tiše: MCP by nabízelo
-     * klíč, který nikdo nečte, nebo by chybělo nastavení, které appka přenáší.
-     * Obojí se projeví až tím, že MCP počítá nad jinými předpoklady.
-     */
-    const appSource = join(
-      dirname(fileURLToPath(import.meta.url)),
-      "../../../todocko/src/db/appSettings.ts",
-    );
-    let source: string;
-    try {
-      source = readFileSync(appSource, "utf-8");
-    } catch {
-      // Repozitář aplikace nemusí být vedle, například v CI. Pak se nekontroluje.
-      return;
-    }
-
-    const block = /SYNCED_SETTING_KEYS = \[([\s\S]*?)\] as const/.exec(source)?.[1] ?? "";
-    const appKeys = [...block.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
-
+  /*
+   * Rozejít se dá tiše: MCP by nabízelo klíč, který nikdo nečte, nebo by
+   * chybělo nastavení, které appka přenáší. Obojí se projeví až tím, že MCP
+   * počítá nad jinými předpoklady.
+   *
+   * Dřív se tu četl zdroj aplikace vedle a při jeho nepřítomnosti se dělalo
+   * `return`, takže se test v CI vykázal jako prošlý, aniž cokoliv porovnal.
+   * Dva klíče od ikon projektů tudy prošly nepovšimnuté. Porovnává se proto
+   * proti `appSchemaSnapshot.json`, který je v repu, a zdroj aplikace je jen
+   * druhá kontrola tam, kde je po ruce. (TODO-510)
+   */
+  const mcpKeys = () => {
     const tool = appSettingTools.find((t) => t.name === "td_set_app_setting");
-    const mcpKeys = ((tool?.inputSchema as { properties?: { key?: { enum?: string[] } } })
+    return ((tool?.inputSchema as { properties?: { key?: { enum?: string[] } } })
       .properties?.key?.enum ?? []).slice().sort();
+  };
 
-    expect(mcpKeys).toEqual(appKeys);
+  it("nabízí přesně ty klíče, které appka synchronizuje", () => {
+    expect(snapshot.syncedSettingKeys.length).toBeGreaterThan(5);
+    expect(mcpKeys()).toEqual([...snapshot.syncedSettingKeys].sort());
+  });
+
+  it.skipIf(!appIsPresent(findAppDb()))("a snapshot pořád sedí na zdroj aplikace", () => {
+    expect(parseSyncedSettingKeys(findAppDb()), "spusť npm run schema:snapshot").toEqual(
+      [...snapshot.syncedSettingKeys].sort(),
+    );
   });
 });

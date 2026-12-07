@@ -1,86 +1,44 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, existsSync, statSync } from "node:fs";
-import { resolve } from "node:path";
 import { Schema, ProjectSchema } from "./evolu.js";
+import snapshot from "./appSchemaSnapshot.json" with { type: "json" };
+import { findAppDb, appIsPresent, parseBothSchemas } from "./appSchemaParse.ts";
 
 /**
- * MCP's schema against the app's, read from the app's own source. (TODO-112)
+ * MCP's schema against the app's. (TODO-112, TODO-510)
  *
- * Every round of the MCP audit so far has compared these two by hand, and
- * every round found something: a table the app had added, a column a tool
- * wrote into nowhere. The comparison is mechanical, so it belongs in a test.
+ * Every round of the MCP audit used to compare these two by hand, and every
+ * round found something: a table the app had added, a column a tool wrote
+ * into nowhere. Round XI turned that into this test.
  *
- * Round XI found three gaps this way — `shareInvite`, `memberGrant` and
- * `projectMember.inviteProof`, all from the app's TODO-440 — and each of them
- * made a write succeed and then do nothing, which is the failure mode the
- * whole audit exists to catch.
+ * Round XII found the test itself was not running. It was `skipIf` on the
+ * app being a sibling checkout, and CI checks out only this repository, so
+ * all of it skipped silently for eighteen days while `projectIcon` drifted.
+ * A skipped test says so, but nobody reads a green run.
  *
- * The app is a sibling checkout, not a dependency, so this skips where it is
- * absent (CI) and runs where the audit is actually done (a dev machine with
- * both repos). A skipped test says so; it does not pass quietly.
+ * So the comparison now runs against `appSchemaSnapshot.json`, which is
+ * committed here and checked everywhere, CI included. The app is a *private*
+ * repository and this one is *public*: a token that can read private source
+ * does not belong in a public workflow, which is why the app is not checked
+ * out here instead.
+ *
+ * The snapshot can go stale, so two things guard it. On a machine that has
+ * both checkouts the snapshot is compared against the app's live source, and
+ * a snapshot older than MAX_SNAPSHOT_AGE_DAYS fails on its own. Refresh it
+ * with `npm run schema:snapshot`.
  */
-/**
- * Where the app's checkout is, as a sibling of this repository.
- *
- * In a git worktree the sibling of the *worktree* is somewhere under
- * /var/tmp, so the lookup follows `.git` back to the main checkout first.
- * Without that this test would skip in exactly the place the audit is done.
- * `TODOCKO_APP_DIR` overrides both.
- */
-function findAppDb(): string {
-  const fromEnv = process.env.TODOCKO_APP_DIR;
-  if (fromEnv) return resolve(fromEnv, "src/db");
-  const repo = resolve(import.meta.dirname, "..");
-  const dotGit = resolve(repo, ".git");
-  let main = repo;
-  if (existsSync(dotGit) && statSync(dotGit).isFile()) {
-    const gitdir = readFileSync(dotGit, "utf-8").replace(/^gitdir:\s*/, "").trim();
-    const marker = gitdir.lastIndexOf("/.git/");
-    if (marker > 0) main = gitdir.slice(0, marker);
-  }
-  return resolve(main, "../todocko/src/db");
-}
+
+/** A snapshot older than this is refused: the audit runs monthly. */
+const MAX_SNAPSHOT_AGE_DAYS = 45;
 
 const APP_DB = findAppDb();
-const haveApp = existsSync(resolve(APP_DB, "appSchema.ts"));
+const haveApp = appIsPresent(APP_DB);
 
-/** The body of the first `{...}` block after `marker`, comments stripped. */
-function objectBody(src: string, marker: string): string {
-  const open = src.indexOf("{", src.indexOf(marker));
-  let depth = 0;
-  for (let i = open; i < src.length; i++) {
-    if (src[i] === "{") depth++;
-    else if (src[i] === "}" && --depth === 0) {
-      return src
-        .slice(open + 1, i)
-        .replace(/\/\*[\s\S]*?\*\//g, "")
-        .replace(/\/\/[^\n]*/g, "");
-    }
+function snapshotTables(label: "AppOwner" | "Project"): Record<string, Set<string>> {
+  const out: Record<string, Set<string>> = {};
+  for (const [table, columns] of Object.entries(snapshot[label])) {
+    out[table] = new Set(columns as string[]);
   }
-  throw new Error(`Unbalanced braces after ${marker}`);
-}
-
-/** Column names of every table in one of the app's schema objects. */
-function parseAppSchema(file: string, exportName: string): Record<string, Set<string>> {
-  const body = objectBody(readFileSync(resolve(APP_DB, file), "utf-8"), exportName);
-  const tables: Record<string, Set<string>> = {};
-  for (const match of body.matchAll(/(\w+)\s*:\s*\{/g)) {
-    const start = (match.index ?? 0) + match[0].length - 1;
-    let depth = 0;
-    for (let i = start; i < body.length; i++) {
-      if (body[i] === "{") depth++;
-      else if (body[i] === "}" && --depth === 0) {
-        // Only top-level tables: a nested block is inside one already counted.
-        if (!(match[1] in tables) || start > 0) {
-          tables[match[1]] = new Set(
-            [...body.slice(start + 1, i).matchAll(/(\w+)\s*:/g)].map((m) => m[1]),
-          );
-        }
-        break;
-      }
-    }
-  }
-  return tables;
+  return out;
 }
 
 function mcpTables(schema: Record<string, unknown>): Record<string, Set<string>> {
@@ -104,28 +62,31 @@ const MCP_ONLY: Record<string, string[]> = {
   "AppOwner.projectRef": ["autoApproveMembers"],
 };
 
-describe.skipIf(!haveApp)("MCP schema covers the app's", () => {
-  const cases = [
-    ["AppOwner", () => parseAppSchema("appSchema.ts", "export const AppOwnerSchema"), mcpTables(Schema)],
-    ["Project", () => parseAppSchema("projectSchema.ts", "export const ProjectSchema"), mcpTables(ProjectSchema)],
-  ] as const;
+const cases = [
+  ["AppOwner", snapshotTables("AppOwner"), mcpTables(Schema)],
+  ["Project", snapshotTables("Project"), mcpTables(ProjectSchema)],
+] as const;
 
-  it("parses the app's schema at all, so an empty sweep cannot pass", () => {
-    for (const [, parse] of cases) {
-      const tables = parse();
-      expect(Object.keys(tables).length).toBeGreaterThan(5);
-      expect(tables.task?.has("title")).toBe(true);
+describe("MCP schema covers the app's", () => {
+  it("has a snapshot worth comparing against, so an empty sweep cannot pass", () => {
+    for (const [, app] of cases) {
+      expect(Object.keys(app).length).toBeGreaterThan(5);
+      expect(app.task?.has("title")).toBe(true);
     }
   });
 
-  for (const [label, parse, mcp] of cases) {
+  it("has a snapshot that is not stale", () => {
+    const age = (Date.now() - Date.parse(snapshot.generatedAt)) / 86_400_000;
+    expect(Number.isNaN(age)).toBe(false);
+    expect(Math.floor(age)).toBeLessThanOrEqual(MAX_SNAPSHOT_AGE_DAYS);
+  });
+
+  for (const [label, app, mcp] of cases) {
     it(`${label}: has every table the app has`, () => {
-      const missing = Object.keys(parse()).filter((table) => !(table in mcp));
-      expect(missing).toEqual([]);
+      expect(Object.keys(app).filter((table) => !(table in mcp))).toEqual([]);
     });
 
     it(`${label}: has every column the app has`, () => {
-      const app = parse();
       const missing: string[] = [];
       for (const [table, columns] of Object.entries(app)) {
         if (!(table in mcp)) continue;
@@ -135,7 +96,6 @@ describe.skipIf(!haveApp)("MCP schema covers the app's", () => {
     });
 
     it(`${label}: declares nothing beyond the app except the recorded mistakes`, () => {
-      const app = parse();
       const extra: string[] = [];
       for (const [table, columns] of Object.entries(mcp)) {
         if (!(table in app)) continue;
@@ -147,4 +107,26 @@ describe.skipIf(!haveApp)("MCP schema covers the app's", () => {
       expect(extra.sort()).toEqual([]);
     });
   }
+});
+
+/**
+ * The snapshot against the app itself, where both checkouts exist.
+ *
+ * This is the half that cannot run in CI. It skips on a machine without the
+ * app, and that is fine: the suite above still checked the schema there.
+ */
+describe.skipIf(!haveApp)("the snapshot still matches the app", () => {
+  it("has the same tables and columns as the app's source", () => {
+    const live = parseBothSchemas(APP_DB);
+    for (const label of ["AppOwner", "Project"] as const) {
+      const stored = snapshot[label] as Record<string, string[]>;
+      expect(
+        { label, tables: Object.keys(live[label]).sort() },
+        "run npm run schema:snapshot",
+      ).toEqual({ label, tables: Object.keys(stored).sort() });
+      for (const [table, columns] of Object.entries(live[label])) {
+        expect([table, columns], "run npm run schema:snapshot").toEqual([table, stored[table]]);
+      }
+    }
+  });
 });

@@ -30,6 +30,12 @@ const SYNCED_SETTING_KEYS = [
   "todocko_last_export",
   // Mini obrazovka se stavy AI, výchozí stav vypnuto (TODO-451).
   "todocko_agent_status",
+  // Ikony projektů ve filtru na nástěnce, výchozí stav vypnuto (app TODO-477).
+  "todocko_project_icons_in_filters",
+  // Ikony projektů ve výpisech úkolů místo puntíku, výchozí stav vypnuto
+  // (app TODO-481). Obě chyběly od 19. 11.; test to hlídal, ale v CI neběžel.
+  // (TODO-510)
+  "todocko_project_icons_on_tasks",
 ] as const;
 
 export const appSettingTools: Tool[] = [

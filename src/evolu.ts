@@ -203,6 +203,9 @@ export type ShareInviteId = typeof ShareInviteId.Output;
 export const MemberGrantId = id("MemberGrant");
 export type MemberGrantId = typeof MemberGrantId.Output;
 
+export const ProjectIconId = id("ProjectIcon");
+export type ProjectIconId = typeof ProjectIconId.Output;
+
 /**
  * The row id of the owner's grant for one member, derived from the pair.
  *
@@ -306,6 +309,15 @@ export const Schema = {
     // a project deleted from MCP could not be restored from MCP, while a task
     // could. (TODO-415)
     deletedAt: nullOr(String),
+  },
+  // Project icon: sanitised SVG markup, or a `data:` URL for a raster.
+  // The app writes it; this process reads it and keeps it in parity so a
+  // schema change cannot pass unnoticed again. (app TODO-477, TODO-510)
+  projectIcon: {
+    id: ProjectIconId,
+    projectId: ProjectId,
+    mimeType: String,
+    data: String,
   },
   task: {
     id: TaskId,
@@ -423,6 +435,11 @@ export const Schema = {
     // every project until its first rotation, and means the key derived from
     // ownerSecret. Written by the app; this process only reads it.
     writeKey: nullOr(String),
+    // Icon of the shared project, kept the same way as its name and colour:
+    // a copy of what the shared instance holds, so a project list does not
+    // have to reach into the other instance for a picture. (app TODO-477)
+    iconMimeType: nullOr(String),
+    iconData: nullOr(String),
   },
   // Task comments
   taskComment: {
@@ -550,6 +567,15 @@ export const ProjectSchema = {
     // a project deleted from MCP could not be restored from MCP, while a task
     // could. (TODO-415)
     deletedAt: nullOr(String),
+  },
+  // Project icon: sanitised SVG markup, or a `data:` URL for a raster.
+  // The app writes it; this process reads it and keeps it in parity so a
+  // schema change cannot pass unnoticed again. (app TODO-477, TODO-510)
+  projectIcon: {
+    id: ProjectIconId,
+    projectId: ProjectId,
+    mimeType: String,
+    data: String,
   },
   projectMember: {
     id: ProjectMemberId,
