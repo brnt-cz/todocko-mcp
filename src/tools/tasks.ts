@@ -1214,6 +1214,7 @@ async function bulkUpdateTasks(
   const sharedRefs = await loadSharedProjectRefs(evolu);
 
   let recurringReset = 0;
+  const waiter = createMutationWaiter();
   for (const taskId of args.taskIds) {
     try {
       const updates: Record<string, unknown> = {
@@ -1293,7 +1294,7 @@ async function bulkUpdateTasks(
       });
       if (completedAt !== undefined) updates.completedAt = completedAt;
 
-      evolu.update("task", updates as any);
+      evolu.update("task", updates as any, { onSuccess: waiter.onSuccess, onError: waiter.onError });
       logTaskUpdate(evolu, taskId, oldTask, updates);
       successCount++;
     } catch {
@@ -1301,7 +1302,17 @@ async function bulkUpdateTasks(
     }
   }
 
-  await waitForSync();
+  // `waitForSync()` on its own is a delay, not an answer: it cannot tell a
+  // stored batch from a refused one, so the caller used to hear
+  // `successCount: 20` for twenty writes that never landed. The shared twin
+  // has armed its batch from a waiter since TODO-434. (TODO-523)
+  //
+  // The waiter does fire. An audit note once claimed otherwise, from a stale
+  // local node_modules holding Evolu 8.27, whose MutationOptions knows only
+  // onComplete. The lockfile pins 8.28, which declares and calls both
+  // callbacks, so `npm ci` - CI and the release build - has them. (TODO-529)
+  if (successCount > 0) await waiter.waitForSync();
+  else await waitForSync();
 
   return {
     success: true,
@@ -1331,6 +1342,7 @@ async function bulkDeleteTasks(
   let successCount = 0;
   let skippedCount = 0;
 
+  const waiter = createMutationWaiter();
   for (const taskId of args.taskIds) {
     try {
       // Existence first, for the same reason as the bulk update: deleting an id
@@ -1353,7 +1365,11 @@ async function bulkDeleteTasks(
       // (content kept) and task links. (TODO-206)
       await cascadeDeleteTaskChildren(evolu, taskId);
 
-      evolu.update("task", { id: taskId as TaskId, isDeleted: SQLITE_TRUE, deletedAt: new Date().toISOString() } as any);
+      evolu.update(
+        "task",
+        { id: taskId as TaskId, isDeleted: SQLITE_TRUE, deletedAt: new Date().toISOString() } as any,
+        { onSuccess: waiter.onSuccess, onError: waiter.onError },
+      );
       logTaskDelete(evolu, taskId);
       successCount++;
     } catch {
@@ -1361,7 +1377,10 @@ async function bulkDeleteTasks(
     }
   }
 
-  await waitForSync();
+  // See bulkUpdateTasks: a bare waitForSync() cannot tell a stored batch
+  // from a refused one. (TODO-523)
+  if (successCount > 0) await waiter.waitForSync();
+  else await waitForSync();
 
   return {
     success: true,

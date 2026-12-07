@@ -241,6 +241,12 @@ async function updateWorklog(
 }
 
 async function deleteWorklog(evolu: EvoluInstance, args: { id: string }) {
+  // An unknown id used to be reported as deleted, and v8's update() would
+  // have inserted a phantom row under it that syncs to every device. The
+  // shared twins got this guard in TODO-434; the personal ones did not, and
+  // the test only looked at names starting with deleteShared. (TODO-523)
+  await assertRowExists(evolu, "worklog", args.id, "Worklog");
+
   const waiter = createMutationWaiter();
   assertMutation("deleteWorklog", evolu.update("worklog", {
     id: args.id as WorklogId,
