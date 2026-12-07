@@ -695,7 +695,15 @@ export function assertNotSharedProject(
   throw new Error(
     `${personalTool}: project ${label} is a shared project, so its tasks live in the shared instance. ` +
       `Writing here would create a second copy that the app never shows and that silently drifts from the real one. ` +
-      `Use ${sharedCounterpartTool(personalTool)} instead. (TODO-318)`,
+      `Use ${sharedCounterpartTool(personalTool)} instead. (TODO-318) ` +
+      // The caller is usually trying to MOVE the task, not to write a copy,
+      // and the old message never said that moving is a different operation
+      // this server does not have. Saying it here stops the agent from
+      // "helping" by recreating the task and deleting the original, which
+      // loses its worklogs, attachments, comments and checklist. (TODO-525)
+      `If you meant to move the task there, that is a different operation: it has to carry ` +
+      `the task's worklogs, attachments, comments and checklist across instances, which this ` +
+      `server cannot do yet. Do it in the app.`,
   );
 }
 
