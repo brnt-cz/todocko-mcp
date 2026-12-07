@@ -1306,6 +1306,11 @@ async function bulkUpdateTasks(
   // stored batch from a refused one, so the caller used to hear
   // `successCount: 20` for twenty writes that never landed. The shared twin
   // has armed its batch from a waiter since TODO-434. (TODO-523)
+  //
+  // The waiter does fire. An audit note once claimed otherwise, from a stale
+  // local node_modules holding Evolu 8.27, whose MutationOptions knows only
+  // onComplete. The lockfile pins 8.28, which declares and calls both
+  // callbacks, so `npm ci` - CI and the release build - has them. (TODO-529)
   if (successCount > 0) await waiter.waitForSync();
   else await waitForSync();
 
