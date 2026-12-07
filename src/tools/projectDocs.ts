@@ -9,6 +9,7 @@ import {
   getProjectEvolu,
   useSharedOwner,
   stopUsingSharedOwner,
+  getAppOwnerId,
 } from "../evolu.js";
 import { createMutationWaiter, assertMutation, assertRowExists, RichTextString, assertMaxLength, MAX_RICH_TEXT_LENGTH, contentField } from "./helpers.js";
 import { resolveSharedOwner, OWNER_SECRET_DESCRIPTION } from "./sharedAccess.js";
@@ -412,7 +413,12 @@ async function createSharedProjectDoc(
       projectId: args.projectId as ProjectId,
       title: NonEmptyTrimmedString100.orThrow(args.title),
       content: args.content ? RichTextString.orThrow(args.content) : null,
-      createdBy: null,
+      // The author, not null: MCP knows who it is and writes it everywhere
+      // else (sharedAccess.ts:141 logs actorId the same way). A note written
+      // through an agent used to show up with no author while everything
+      // around it had one, and ownerIdentityRepair cannot mend a null.
+      // (TODO-524)
+      createdBy: getAppOwnerId(),
       position: Int.orThrow(maxPos + 1),
       isDoc: SQLITE_TRUE,
       parentDocId: args.parentDocId ? EvoluString.orThrow(args.parentDocId) : null,

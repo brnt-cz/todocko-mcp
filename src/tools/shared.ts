@@ -26,6 +26,7 @@ import {
   getSharedOwner,
   useSharedOwner,
   stopUsingSharedOwner,
+  getAppOwnerId,
 } from "../evolu.js";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { basename, dirname } from "path";
@@ -1946,7 +1947,12 @@ async function addSharedWorklog(
       "worklog",
       {
         taskId: args.taskId as TaskId,
-        userId: args.userId ? (args.userId as UserId) : null,
+      // The author, not null: MCP knows who it is and writes it everywhere
+      // else (sharedAccess.ts:141 logs actorId the same way). A note written
+      // through an agent used to show up with no author while everything
+      // around it had one, and ownerIdentityRepair cannot mend a null.
+      // (TODO-524)
+        userId: (args.userId ?? getAppOwnerId()) as UserId | null,
         durationMinutes: Int.orThrow(args.durationMinutes),
         description: args.description ? NonEmptyTrimmedString1000.orThrow(args.description) : null,
         loggedAt: args.loggedAt || new Date().toISOString().split("T")[0],
@@ -2186,7 +2192,12 @@ async function createSharedTaskComment(
       "taskComment",
       {
         taskId: args.taskId as TaskId,
-        userId: (args.userId ?? null) as UserId | null,
+      // The author, not null: MCP knows who it is and writes it everywhere
+      // else (sharedAccess.ts:141 logs actorId the same way). A note written
+      // through an agent used to show up with no author while everything
+      // around it had one, and ownerIdentityRepair cannot mend a null.
+      // (TODO-524)
+        userId: (args.userId ?? getAppOwnerId()) as UserId | null,
         content: EvoluString.orThrow(args.content),
       },
       { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
@@ -2859,8 +2870,36 @@ async function listSharedMembers(
       });
     }
 
+    // The owner is a member of their own project even with no `projectMember`
+    // row: those appear only once somebody else joins. A project shared by one
+    // person therefore answered `count: 0`, and an agent asking who it may
+    // assign a task to either dropped the assignment or invented an id, which
+    // `assigneeId` does not validate against anything. The app closed the same
+    // trap in its TODO-490; this is that fix on the server side. (TODO-524)
+    const selfOwnerId = getAppOwnerId();
+    if (ref?.isOwner && selfOwnerId && !members.some((m) => m.userAppOwnerId === selfOwnerId)) {
+      members.unshift({
+        id: null,
+        projectId: args.projectId ?? null,
+        userAppOwnerId: selfOwnerId,
+        userName: null,
+        userColor: null,
+        userAvatarUrl: null,
+        permission: "admin",
+        ...(records ? { verifiedPermission: "admin", effectivePermission: "admin" } : {}),
+        joinedAt: null,
+        isKicked: false,
+        isBlocked: false,
+        isPending: false,
+        // No row in `projectMember`, so nothing to update or kick. The owner
+        // is one by owning the project, not by a record.
+        isOwner: true,
+        hasMemberRow: false,
+      });
+    }
+
     return {
-      count: filtered.length,
+      count: members.length,
       sharedOwnerId: actualOwnerId,
       members,
     };

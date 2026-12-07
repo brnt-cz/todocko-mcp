@@ -1,5 +1,6 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { assertRowExists } from "./pure.js";
+import { assertRowExists, tierAttachmentRefusal, safeLoadQuery } from "./pure.js";
+import { readOwnerTier } from "./tierWarning.js";
 import { NonEmptyTrimmedString100, Int } from "@evolu/common";
 import { SQLITE_TRUE, type TaskId, type AttachmentId, type EvoluInstance } from "../evolu.js";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
@@ -179,6 +180,25 @@ async function uploadAttachment(
   const taskResult = await evolu.loadQuery(taskQuery);
   if (taskResult.length === 0) {
     throw new Error("Task not found");
+  }
+
+  // The plan's ceiling, on top of the flat 25 MB above. The app refuses a
+  // file over 100 kB on free and never offers an eleventh attachment; MCP
+  // had neither check, so an agent could put a file into an account that
+  // the app would never have accepted and then sync it everywhere. An
+  // unread tier says nothing, because that is not a downgrade. (TODO-524)
+  const { known, tier } = await readOwnerTier(evolu);
+  if (known) {
+    const existingQuery = evolu.createQuery((db: any) =>
+      db
+        .selectFrom("attachment")
+        .select(["id"])
+        .where("taskId", "=", args.taskId as TaskId)
+        .where("isDeleted", "is not", SQLITE_TRUE)
+    );
+    const existing = await safeLoadQuery(evolu, existingQuery);
+    const refusal = tierAttachmentRefusal(fileContent, tier, existing.length, true);
+    if (refusal) throw new Error(refusal);
   }
 
   // Obsah jde binárně a po kusech (TODO-396), stejně jako v aplikaci: Evolu

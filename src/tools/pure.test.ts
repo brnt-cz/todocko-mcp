@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { assertMutation, classifyUnreachableRelay, contentField, resolveCompletedAt, effectiveCreatedAt, MAX_RICH_TEXT_LENGTH, richTextLimitFromEvolu, resolveUploadPath, relayHttpBase, assertRequiredArgs, assertRowExists, judgeSyncFreshness, isSocketUnanswered, loadQueryWithTimeout, withLoadQueryTimeout, describeDefect, assertNotSharedProject, sharedCounterpartTool, assertArgTypes } from "./pure.js";
+import { assertMutation, classifyUnreachableRelay, contentField, resolveCompletedAt, effectiveCreatedAt, MAX_RICH_TEXT_LENGTH, richTextLimitFromEvolu, resolveUploadPath, relayHttpBase, assertRequiredArgs, assertRowExists, judgeSyncFreshness, isSocketUnanswered, loadQueryWithTimeout, withLoadQueryTimeout, describeDefect, assertNotSharedProject, sharedCounterpartTool, assertArgTypes,
+  getTierLimits,
+  tierAttachmentRefusal,
+} from "./pure.js";
 
 /**
  * These guard the v7 -> v8 change in what a mutation returns (TODO-88).
@@ -802,5 +805,44 @@ describe("contentField", () => {
   it("counts an absent text as zero rather than hiding the field", () => {
     expect(contentField(null, false)).toEqual({ contentLength: 0 });
     expect(contentField(null, true)).toEqual({ content: null, contentLength: 0 });
+  });
+});
+
+/**
+ * Attachment ceilings follow the plan, not one flat number. (TODO-524)
+ *
+ * The flat 25 MB stayed as the memory guard; this is the app's table on top
+ * of it, including the rule that an unread tier must not act like free.
+ */
+describe("tierAttachmentRefusal", () => {
+  /** base64 of roughly `bytes` of content. */
+  const payload = (bytes: number) => "A".repeat(Math.ceil((bytes * 4) / 3));
+
+  it("mirrors the app's table", () => {
+    expect(getTierLimits("free").maxAttachmentSizeBytes).toBe(100 * 1024);
+    expect(getTierLimits(null).maxAttachmentSizeBytes).toBe(100 * 1024);
+    expect(getTierLimits("pro").maxAttachmentSizeBytes).toBe(500 * 1024);
+    expect(getTierLimits("personal").maxAttachmentSizeBytes).toBe(500 * 1024);
+    expect(getTierLimits("enterprise").maxAttachmentSizeBytes).toBe(2 * 1024 * 1024);
+    expect(getTierLimits("admin").maxAttachmentSizeBytes).toBe(2 * 1024 * 1024);
+    expect(getTierLimits("free").maxAttachments).toBe(3);
+    expect(getTierLimits("enterprise").maxAttachments).toBe(10);
+  });
+
+  it("refuses a file the plan does not allow", () => {
+    expect(tierAttachmentRefusal(payload(200 * 1024), "free", 0, true)).toMatch(/too large for this plan/);
+  });
+
+  it("lets the same file through on a bigger plan", () => {
+    expect(tierAttachmentRefusal(payload(200 * 1024), "pro", 0, true)).toBeNull();
+  });
+
+  it("refuses one attachment too many", () => {
+    expect(tierAttachmentRefusal(payload(1024), "free", 3, true)).toMatch(/already has 3 attachments/);
+    expect(tierAttachmentRefusal(payload(1024), "free", 2, true)).toBeNull();
+  });
+
+  it("says nothing when the tier could not be read, because that is not a downgrade", () => {
+    expect(tierAttachmentRefusal(payload(5 * 1024 * 1024), undefined, 99, false)).toBeNull();
   });
 });
