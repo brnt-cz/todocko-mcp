@@ -1,7 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString100, String as EvoluString, Int } from "@evolu/common";
 import { SQLITE_TRUE, type ProjectId, type EvoluInstance } from "../evolu.js";
-import { createMutationWaiter , assertMutation, assertRowExists, assertValidProjectCode } from "./helpers.js";
+import { createMutationWaiter , assertMutation, assertRowExists, assertValidProjectCode, assertMaxLength, MAX_NAME_LENGTH } from "./helpers.js";
 import { freeTierNote } from "./tierWarning.js";
 
 export const projectTools: Tool[] = [
@@ -215,6 +215,7 @@ async function createProject(
   evolu: EvoluInstance,
   args: { name: string; code?: string; color?: string }
 ) {
+  assertMaxLength(args.name, MAX_NAME_LENGTH, "name");
   // The app accepts only A-Z and 0-9 here; anything else gives task codes the
   // app does not recognise as codes. (TODO-434)
   assertValidProjectCode(args.code);

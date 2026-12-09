@@ -1,7 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString100, String as EvoluString } from "@evolu/common";
 import { SQLITE_TRUE, type TaskId, type TagId, type TaskTagId, type ProjectId, type EvoluInstance } from "../evolu.js";
-import { createMutationWaiter , assertMutation, assertRowExists } from "./helpers.js";
+import { createMutationWaiter , assertMutation, assertRowExists, assertMaxLength, MAX_NAME_LENGTH } from "./helpers.js";
 
 export const tagTools: Tool[] = [
   {
@@ -198,6 +198,8 @@ async function createTag(
   evolu: EvoluInstance,
   args: { name: string; color?: string; projectId?: string; isDefault?: boolean }
 ) {
+  // Jméno řekne své, ne Evolu svou hláškou bez názvu pole. (TODO-515)
+  assertMaxLength(args.name, MAX_NAME_LENGTH, "name");
   const waiter = createMutationWaiter();
   const result = evolu.insert("tag", {
     name: NonEmptyTrimmedString100.orThrow(args.name),

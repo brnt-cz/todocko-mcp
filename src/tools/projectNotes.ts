@@ -11,7 +11,7 @@ import {
   stopUsingSharedOwner,
   getAppOwnerId,
 } from "../evolu.js";
-import { createMutationWaiter, assertMutation, assertRowExists, RichTextString, assertMaxLength, MAX_RICH_TEXT_LENGTH, contentField } from "./helpers.js";
+import { createMutationWaiter, assertMutation, assertRowExists, RichTextString, assertMaxLength, MAX_RICH_TEXT_LENGTH, MAX_NAME_LENGTH, contentField } from "./helpers.js";
 import { resolveSharedOwner, OWNER_SECRET_DESCRIPTION } from "./sharedAccess.js";
 
 export const projectNoteTools: Tool[] = [
@@ -235,6 +235,7 @@ async function createProjectNote(
   evolu: EvoluInstance,
   args: { projectId: string; title: string; content?: string }
 ) {
+  assertMaxLength(args.title, MAX_NAME_LENGTH, "title");
   // A text over the mutation limit makes Evolu raise in the middle of
   // saving, so it is refused here with a readable message. (TODO-112)
   assertMaxLength(args.content, MAX_RICH_TEXT_LENGTH, "content");

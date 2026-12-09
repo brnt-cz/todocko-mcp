@@ -290,6 +290,16 @@ export const MAX_BYTES_PER_CODE_UNIT = 3;
  */
 export const MAX_RICH_TEXT_LENGTH = 200_000;
 
+/**
+ * Strop na krátká jména: projekt, štítek, šablona, nadpis poznámky. (TODO-515)
+ *
+ * Schéma má `NonEmptyTrimmedString100`, takže delší hodnotu odmítne Evolu —
+ * jenže až svou vlastní hláškou, která neřekne, o které pole šlo, a u delších
+ * textů do ní opíše celý zamítnutý obsah. U worklogu tak vznikla chybová
+ * zpráva o 1049 znacích. `assertMaxLength` řekne jméno pole a délku.
+ */
+export const MAX_NAME_LENGTH = 100;
+
 export function richTextLimitFromEvolu(): number {
   return Math.floor((maxMutationSize - ROW_RESERVE_BYTES) / MAX_BYTES_PER_CODE_UNIT);
 }
