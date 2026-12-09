@@ -33,6 +33,10 @@ const EXEMPT: Record<string, { why: string; proof: RegExp }> = {
     why: "reads the taskTag row and answers 'was not assigned' when there is none",
     proof: /Tag was not assigned to this task/,
   },
+  "taskMoveTool.ts:deleteInSource": {
+    why: "nemaže samo, předává to `td_delete_task` nebo `td_delete_shared_task`, které řádek kontrolují (TODO-525)",
+    proof: /handleTaskTool\("td_delete_task"|handleSharedTool\("td_delete_shared_task"/,
+  },
   "userMessages.ts:deleteUserMessage": {
     why: "goes to the relay, not to Evolu, so there is no row to conjure",
     proof: /fetch\(|relay/i,

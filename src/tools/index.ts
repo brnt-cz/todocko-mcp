@@ -29,6 +29,7 @@ import { systemNotificationTools, adminOnlySystemNotificationTools, handleSystem
 import { userMessageTools, handleUserMessageTool } from "./userMessages.js";
 import { analyticsTools, handleAnalyticsTool } from "./analytics.js";
 import { gitEventTools, handleGitEventTool } from "./gitEvents.js";
+import { taskMoveTools, handleTaskMoveTool } from "./taskMoveTool.js";
 
 // Aggregated tool definitions
 export const tools: Tool[] = [
@@ -57,6 +58,7 @@ export const tools: Tool[] = [
   ...userMessageTools,
   ...analyticsTools,
   ...gitEventTools,
+  ...taskMoveTools,
   ...diagnosticTools,
 ];
 
@@ -75,6 +77,7 @@ export const allTools: Tool[] = [
 
 // Handlers in priority order (most common first)
 const handlers: Array<(name: string, args: Record<string, unknown>, evolu: EvoluInstance) => Promise<unknown>> = [
+  handleTaskMoveTool,
   handleTaskTool,
   handleProjectTool,
   handleUserTool,
