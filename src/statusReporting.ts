@@ -18,6 +18,8 @@ import {
   encryptStatusLine,
   lookupTarget,
   summarize,
+  applyIntent,
+  normalizeIntent,
   withResolvedDetail,
   POST_TIMEOUT_MS,
 } from "./agentStatus.js";
@@ -276,6 +278,28 @@ async function resolveLabel(target: LookupTarget): Promise<string | null> {
  * chybou. Volající se o výsledek nezajímá a nesmí se o něj zajímat: tohle
  * běží až po tom, co nástroj doběhl.
  */
+/**
+ * Na čem agent zrovna pracuje, dokud to sám nezmění. (TODO-535)
+ *
+ * Mechanická řádka řekne „volá update_task TODO-512", což je pravda a nic
+ * neříká. Záměr stojí v pilulce napřed, takže ten, kdo se na ni podívá, vidí
+ * „přepisuju čtení audit logu" a za tím pořád to, že se něco hýbe.
+ *
+ * Drží se v paměti procesu, ne v datech: patří k běžícímu sezení, ne k účtu,
+ * a po restartu serveru nemá co přežít.
+ */
+let currentIntent: string | null = null;
+
+/** Nastaví nebo zruší záměr. Vrací, co se opravdu uložilo. */
+export function setAgentIntent(value: unknown): string | null {
+  currentIntent = normalizeIntent(value);
+  return currentIntent;
+}
+
+export function getAgentIntent(): string | null {
+  return currentIntent;
+}
+
 export function reportToolCall(tool: string, args: unknown): void {
   if (!reporter || !keyBytes) return;
   void (async () => {
@@ -283,7 +307,27 @@ export function reportToolCall(tool: string, args: unknown): void {
     const line = summarize(tool, args);
     const target = lookupTarget(tool, args);
     const label = target ? await resolveLabel(target) : null;
-    const blob = await encryptStatusLine(keyBytes!, label ? withResolvedDetail(line, label) : line);
+    const resolved = label ? withResolvedDetail(line, label) : line;
+    const blob = await encryptStatusLine(keyBytes!, applyIntent(resolved, currentIntent));
+    reporter?.push(blob);
+  })().catch(() => {});
+}
+
+/**
+ * Pošle samotný záměr jako řádku, ať se v pilulce objeví hned.
+ *
+ * Bez tohohle by se nový záměr ukázal až s dalším voláním nástroje, což u
+ * agenta, který se nejdřív rozmýšlí, může být za dlouho.
+ */
+export function reportIntent(): void {
+  if (!reporter || !keyBytes || !currentIntent) return;
+  void (async () => {
+    if (!(await userWantsIt())) return;
+    const blob = await encryptStatusLine(keyBytes!, {
+      tool: "td_set_intent",
+      verb: currentIntent!,
+      detail: null,
+    });
     reporter?.push(blob);
   })().catch(() => {});
 }

@@ -130,7 +130,7 @@ The installer will:
 
 3. Restart Claude Desktop / Claude Code
 
-## Available Tools (163)
+## Available Tools (164)
 
 ### Projects
 
@@ -156,6 +156,7 @@ The installer will:
 | `td_delete_task` | Soft-delete a single personal task (cascades to its worklogs and attachments). |
 | `td_list_git_events` | List git events (push, PR opened/merged/closed) for a task by its code. |
 | `td_move_task` | Move a task and its subtasks to another project, including between the personal and a shared one. Carries worklogs, comments, checklist, tags and attachments; reports what could not come along. |
+| `td_set_intent` | Say what you are working on. The app shows it in the agent status pill instead of the mechanical line, until you change it. In-memory for this session; nothing is written to the user's data. |
 
 ### Users
 
@@ -1162,7 +1163,7 @@ Instalátor:
 
 3. Restartujte Claude Desktop / Claude Code
 
-## Dostupné nástroje (163)
+## Dostupné nástroje (164)
 
 ### Projekty
 
@@ -1188,6 +1189,7 @@ Instalátor:
 | `td_delete_task` | Smazání jednoho úkolu (soft delete, kaskáda na worklogy a přílohy) |
 | `td_list_git_events` | Git aktivita pro úkol (commits, PR) z relay serveru |
 | `td_move_task` | Přesune úkol i s podúkoly do jiného projektu, včetně přesunu mezi osobním a sdíleným. Veze s sebou worklogy, komentáře, checklist, štítky a přílohy; co nedojelo, vypíše. |
+| `td_set_intent` | Řekne, na čem agent pracuje. Pilulka v appce to ukáže místo mechanické řádky, dokud se to nezmění. Jen v paměti sezení, do dat uživatele se nic nezapisuje. |
 
 ### Uživatelé
 
