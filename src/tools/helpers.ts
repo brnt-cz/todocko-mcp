@@ -1,6 +1,6 @@
 import { getSyncHealth, trackMutationError, trackMutationSuccess, type EvoluInstance } from "../evolu.js";
 import { maxLength, NonEmptyTrimmedString } from "@evolu/common";
-import { NETWORK_DELAY_MS, MAX_RICH_TEXT_LENGTH } from "./pure.js";
+import { NETWORK_DELAY_MS, MAX_RICH_TEXT_LENGTH, MAX_NAME_LENGTH } from "./pure.js";
 
 // Evolu-free helpers live in pure.ts so they can be tested without starting
 // Evolu (TODO-229). Re-exported here, so every existing `from "./helpers.js"`
@@ -11,6 +11,7 @@ export {
   MAX_ATTACHMENT_BYTES,
   assertAttachmentSize,
   MAX_RICH_TEXT_LENGTH,
+  MAX_NAME_LENGTH,
   contentField,
   POSITION_STEP,
   topPositionForNewTask,

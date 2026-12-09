@@ -202,17 +202,83 @@ export interface TierLimits {
   readonly maxActiveTasks: number | null;
   readonly maxAttachments: number;
   readonly maxAttachmentSizeBytes: number;
+  /** Funkce, které tarif schovává celé. Dotaženo na appku v TODO-524. */
+  readonly hasTimeTracking: boolean;
+  readonly hasRecurringTasks: boolean;
+  readonly hasTaskTemplates: boolean;
+  readonly hasBulkActions: boolean;
+  readonly hasTags: boolean;
+  readonly hasDeploymentStages: boolean;
+  readonly hasSprintMode: boolean;
+  readonly hasDependencyGraph: boolean;
+  readonly hasGantt: boolean;
 }
 
 const FREE_LIMITS: TierLimits = {
   maxProjects: 1, maxActiveTasks: 50, maxAttachments: 3, maxAttachmentSizeBytes: 100 * 1024,
+  hasTimeTracking: true, hasRecurringTasks: false, hasTaskTemplates: false, hasBulkActions: false,
+  hasTags: false,
+  hasDeploymentStages: false, hasSprintMode: false, hasDependencyGraph: false, hasGantt: false,
 };
 const PRO_LIMITS: TierLimits = {
   maxProjects: null, maxActiveTasks: null, maxAttachments: 5, maxAttachmentSizeBytes: 500 * 1024,
+  hasTimeTracking: true, hasRecurringTasks: true, hasTaskTemplates: true, hasBulkActions: true,
+  hasTags: true,
+  hasDeploymentStages: false, hasSprintMode: false, hasDependencyGraph: false, hasGantt: false,
 };
 const ENTERPRISE_LIMITS: TierLimits = {
   maxProjects: null, maxActiveTasks: null, maxAttachments: 10, maxAttachmentSizeBytes: 2 * 1024 * 1024,
+  hasTimeTracking: true, hasRecurringTasks: true, hasTaskTemplates: true, hasBulkActions: true,
+  hasTags: true,
+  hasDeploymentStages: true, hasSprintMode: true, hasDependencyGraph: true, hasGantt: true,
 };
+
+/** Funkce, kterou tarif zapíná. Klíč je `TierLimits`, jméno je pro hlášku. */
+export type TierFeature =
+  | "hasRecurringTasks"
+  | "hasTaskTemplates"
+  | "hasBulkActions"
+  | "hasTags"
+  | "hasDeploymentStages"
+  | "hasSprintMode"
+  | "hasDependencyGraph"
+  | "hasGantt";
+
+const FEATURE_NAMES: Record<TierFeature, string> = {
+  hasRecurringTasks: "Recurring tasks",
+  hasTaskTemplates: "Task templates",
+  hasBulkActions: "Bulk actions",
+  hasTags: "Tags",
+  hasDeploymentStages: "Deployment stages",
+  hasSprintMode: "Sprint mode",
+  hasDependencyGraph: "Dependency graph",
+  hasGantt: "Gantt chart",
+};
+
+/**
+ * Odmítnutí funkce, kterou tarif nemá, nebo `null`. (TODO-524)
+ *
+ * Nástroje na fáze nasazení, šablony, opakování, štítky a hromadné operace
+ * běžely bez jediné kontroly tarifu. Agent tedy uživateli na free tarifu
+ * založil fázi nebo šablonu, ohlásil úspěch, a v aplikaci to nikdo nenašel
+ * ani nesmazal. U štítků je to horší: štítek existuje, úkoly ho nesou,
+ * a ve filtrech není.
+ *
+ * Platí poučka z appky (TODO-308): **tarifní funkce se musí vypnout, ne jen
+ * schovat.** A stejně jako u příloh: nenačtený tarif neodmítá, protože
+ * nenačtený tarif není downgrade (TODO-193).
+ */
+export function tierFeatureRefusal(
+  feature: TierFeature,
+  tier: string | null | undefined,
+  tierKnown: boolean,
+): string | null {
+  if (!tierKnown) return null;
+  const limits = getTierLimits(tier);
+  if (limits[feature]) return null;
+  const needed = ENTERPRISE_LIMITS[feature] && !PRO_LIMITS[feature] ? "enterprise" : "pro";
+  return `${FEATURE_NAMES[feature]} are not available on the ${tier ?? "free"} plan. The app hides this feature, so anything created here would be invisible there. Upgrade to ${needed} first.`;
+}
 
 /** Same mapping as the app, including `admin` and the `personal` alias. */
 export function getTierLimits(tier: string | null | undefined): TierLimits {
@@ -289,6 +355,16 @@ export const MAX_BYTES_PER_CODE_UNIT = 3;
  * in Evolu fails here instead of passing unnoticed.
  */
 export const MAX_RICH_TEXT_LENGTH = 200_000;
+
+/**
+ * Strop na krátká jména: projekt, štítek, šablona, nadpis poznámky. (TODO-515)
+ *
+ * Schéma má `NonEmptyTrimmedString100`, takže delší hodnotu odmítne Evolu —
+ * jenže až svou vlastní hláškou, která neřekne, o které pole šlo, a u delších
+ * textů do ní opíše celý zamítnutý obsah. U worklogu tak vznikla chybová
+ * zpráva o 1049 znacích. `assertMaxLength` řekne jméno pole a délku.
+ */
+export const MAX_NAME_LENGTH = 100;
 
 export function richTextLimitFromEvolu(): number {
   return Math.floor((maxMutationSize - ROW_RESERVE_BYTES) / MAX_BYTES_PER_CODE_UNIT);

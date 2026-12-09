@@ -48,6 +48,57 @@ function objectBody(src: string, marker: string): string {
   throw new Error(`Unbalanced braces after ${marker}`);
 }
 
+/**
+ * Sloupce i s jejich typem, jak jsou napsané ve zdroji. (TODO-515)
+ *
+ * `parseAppSchema` vrací jen jména, takže `title: String` proti
+ * `title: NonEmptyTrimmedString100` projde jako shoda — a právě tahle
+ * dvojice je ten případ, kdy MCP zapíše hodnotu, kterou appka odmítne.
+ * Porovnávat běhové typy nejde: Evolu v `name` nese nejvnitřnější brand
+ * (`MaxLength100`), ne alias ze zdroje. Obě strany se proto čtou ze zdroje
+ * stejným parserem.
+ */
+export function parseSchemaTypes(
+  dir: string,
+  file: string,
+  exportName: string,
+): Record<string, Record<string, string>> {
+  const source = readFileSync(resolve(dir, file), "utf-8");
+  // Aliasy z importů se překládají zpět: appka má `String as EString`,
+  // takže bez tohohle by každý textový sloupec vypadal jako rozdíl.
+  const aliases = new Map<string, string>();
+  for (const imp of source.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}/g)) {
+    for (const part of imp[1]!.split(",")) {
+      const m = /^\s*(\w+)\s+as\s+(\w+)\s*$/.exec(part);
+      if (m) aliases.set(m[2]!, m[1]!);
+    }
+  }
+  const canonical = (type: string): string =>
+    type.replace(/\b\w+\b/g, (word) => aliases.get(word) ?? word);
+  const body = objectBody(source, exportName);
+  const tables: Record<string, Record<string, string>> = {};
+  for (const match of body.matchAll(/(\w+)\s*:\s*\{/g)) {
+    const start = (match.index ?? 0) + match[0].length - 1;
+    let depth = 0;
+    for (let i = start; i < body.length; i++) {
+      if (body[i] === "{") depth++;
+      else if (body[i] === "}" && --depth === 0) {
+        const inner = body.slice(start + 1, i);
+        const columns: Record<string, string> = {};
+        // `name: Type,` nebo `name: nullOr(Type),`; závorky se berou celé.
+        for (const col of inner.matchAll(/(\w+)\s*:\s*([^,\n]+?)\s*,?\s*(?:\n|$)/g)) {
+          const type = col[2]!.trim();
+          if (!type || type.endsWith("{")) continue;
+          columns[col[1]!] = canonical(type);
+        }
+        tables[match[1]!] = columns;
+        break;
+      }
+    }
+  }
+  return tables;
+}
+
 /** Column names of every table in one of the app's schema objects. */
 export function parseAppSchema(
   appDb: string,

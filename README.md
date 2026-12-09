@@ -130,7 +130,7 @@ The installer will:
 
 3. Restart Claude Desktop / Claude Code
 
-## Available Tools (162)
+## Available Tools (163)
 
 ### Projects
 
@@ -155,6 +155,7 @@ The installer will:
 | `td_bulk_delete_tasks` | Bulk delete multiple tasks |
 | `td_delete_task` | Soft-delete a single personal task (cascades to its worklogs and attachments). |
 | `td_list_git_events` | List git events (push, PR opened/merged/closed) for a task by its code. |
+| `td_move_task` | Move a task and its subtasks to another project, including between the personal and a shared one. Carries worklogs, comments, checklist, tags and attachments; reports what could not come along. |
 
 ### Users
 
@@ -799,6 +800,55 @@ When the tier cannot be read - relay down or slow - nothing is refused. An
 unread tier is not a downgrade; the app learned that when a relay outage
 capped paying users at free limits.
 
+Shared uploads follow the plan too (TODO-524). They could not before,
+because they hold the shared-project instance whose `appOwner` is a
+throwaway identity on purpose, so asking it for a tier asked about somebody
+who does not exist. `readAccountTier()` takes the account id from the
+process instead, the same way activity writes do. Nothing leaves the
+machine but an id the relay sees on every sync.
+
+### Moving a task between instances (TODO-525)
+
+`td_move_task` carries a task and its subtasks into another project, the
+personal and a shared one included. The decision layer has been here since
+3.13.0 and could only refuse; this is the other half.
+
+- the copy is built first and the **source is deleted only after it is
+  complete**. A copy that fails halfway is removed again and the source is
+  left untouched: half a task in somebody else's project is worse than a
+  refused move
+- parents are created before their children, because a subtask in the
+  target points at its parent's new id
+- the task code is derived again in the target: it belongs to the project,
+  so a subtask would otherwise sit in `SDL` carrying `OSB-3`
+- nothing is inserted directly. Creating a task carries code derivation
+  under a lock, the plan check, the activity entry and, in the shared
+  instance, the mandatory `{ owner }`; three of those four can be forgotten
+  in silence, so the move calls the same tools as everybody else
+- what cannot come along is counted and reported: task links pointing
+  outside the moved subtree, attachments whose content the trash already
+  released, assignees with no counterpart in the target (the personal
+  `user.id` and an AppOwner id are different naming systems), and mentions,
+  which a shared project does not have
+
+**Not exercised end to end.** Carrying rows between two live instances
+cannot be staged in these tests; the planning is unit tested and a guard
+pins the composition and the order of the steps.
+
+### Paid features are refused, not hidden
+
+Deployment stages, task templates, recurring tasks, tags and bulk actions
+are plan features in the app, and MCP ran all of them without looking. An
+agent would create a deployment stage or a template for a free account,
+report success, and the user would find nothing in the app and have no way
+to delete it. Tags were worse: the tag exists, tasks carry it, and no
+filter shows it.
+
+`assertTierFeature()` refuses them now, with a message naming the plan that
+has the feature. The rule the app learned in TODO-308 applies here as well:
+a plan feature has to be turned off, not just hidden. An unread tier stays
+silent, as everywhere else.
+
 ### Parity with the app
 
 The app's schema and its synced settings are mirrored here, and the two drift
@@ -1112,7 +1162,7 @@ Instalátor:
 
 3. Restartujte Claude Desktop / Claude Code
 
-## Dostupné nástroje (162)
+## Dostupné nástroje (163)
 
 ### Projekty
 
@@ -1137,6 +1187,7 @@ Instalátor:
 | `td_bulk_delete_tasks` | Hromadné smazání více úkolů |
 | `td_delete_task` | Smazání jednoho úkolu (soft delete, kaskáda na worklogy a přílohy) |
 | `td_list_git_events` | Git aktivita pro úkol (commits, PR) z relay serveru |
+| `td_move_task` | Přesune úkol i s podúkoly do jiného projektu, včetně přesunu mezi osobním a sdíleným. Veze s sebou worklogy, komentáře, checklist, štítky a přílohy; co nedojelo, vypíše. |
 
 ### Uživatelé
 

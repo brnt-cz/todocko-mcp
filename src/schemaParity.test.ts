@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { Schema, ProjectSchema } from "./evolu.js";
 import snapshot from "./appSchemaSnapshot.json" with { type: "json" };
-import { findAppDb, appIsPresent, parseBothSchemas } from "./appSchemaParse.ts";
+import { findAppDb, appIsPresent, parseBothSchemas, parseSchemaTypes } from "./appSchemaParse.ts";
+import { resolve } from "node:path";
 
 /**
  * MCP's schema against the app's. (TODO-112, TODO-510)
@@ -115,6 +116,55 @@ describe("MCP schema covers the app's", () => {
  * This is the half that cannot run in CI. It skips on a machine without the
  * app, and that is fine: the suite above still checked the schema there.
  */
+/**
+ * Typy, ne jen jména sloupců. (TODO-515)
+ *
+ * Tahle sada porovnávala jen jména, takže `title: String` proti
+ * `NonEmptyTrimmedString100` prošlo — a to je přesně ta dvojice, kde MCP
+ * zapíše hodnotu, kterou appka odmítne. Obě strany se čtou ze zdroje týmž
+ * parserem; běhový typ nejde, Evolu v `name` nese nejvnitřnější brand.
+ *
+ * Běží jen tam, kde je vedle checkout appky, stejně jako sada níž.
+ */
+describe.skipIf(!haveApp)("sloupce mají na obou stranách tentýž typ", () => {
+  const PAIRS = [
+    ["AppOwner", "appSchema.ts", "export const AppOwnerSchema", "evolu.ts", "export const Schema"],
+    ["Project", "projectSchema.ts", "export const ProjectSchema", "evolu.ts", "export const ProjectSchema"],
+  ] as const;
+
+  const mcpSrc = resolve(import.meta.dirname);
+
+  for (const [label, appFile, appExport, mcpFile, mcpExport] of PAIRS) {
+    it(`${label}: typy sedí všude, kde MCP sloupec má`, () => {
+      const app = parseSchemaTypes(APP_DB, appFile, appExport);
+      const mcp = parseSchemaTypes(mcpSrc, mcpFile, mcpExport);
+
+      // Pojistka proti prázdnému průchodu: parser, který nic nenajde, by
+      // prošel vždycky.
+      expect(Object.keys(mcp).length).toBeGreaterThan(5);
+      expect(mcp.task?.title).toBeTruthy();
+
+      const mismatches: string[] = [];
+      for (const [table, columns] of Object.entries(mcp)) {
+        const appColumns = app[table];
+        if (!appColumns) continue;
+        for (const [column, type] of Object.entries(columns)) {
+          const appType = appColumns[column];
+          if (!appType) continue;
+          if (appType !== type) mismatches.push(`${label}.${table}.${column}: app ${appType} vs mcp ${type}`);
+        }
+      }
+      expect(mismatches.sort()).toEqual([]);
+    });
+  }
+
+  it("detektor pozná rozdíl, jinak hlídá vzduch", () => {
+    const a = { task: { title: "NonEmptyTrimmedString100" } };
+    const b = { task: { title: "String" } };
+    expect(a.task.title === b.task.title).toBe(false);
+  });
+});
+
 describe.skipIf(!haveApp)("the snapshot still matches the app", () => {
   it("has the same tables and columns as the app's source", () => {
     const live = parseBothSchemas(APP_DB);

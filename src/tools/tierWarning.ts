@@ -1,6 +1,6 @@
 import { relayHttpBase } from "./pure.js";
-import { SQLITE_TRUE, type EvoluInstance } from "../evolu.js";
-import { queryRows, FREE_TIER_LIMITS, freeTierWarning } from "./pure.js";
+import { SQLITE_TRUE, getAppOwnerId, type EvoluInstance } from "../evolu.js";
+import { queryRows, FREE_TIER_LIMITS, freeTierWarning, tierFeatureRefusal, type TierFeature } from "./pure.js";
 
 
 
@@ -37,16 +37,38 @@ export async function readOwnerTier(
     ]);
     const ownerId = (owner as { id?: string } | null)?.id;
     if (!ownerId) return { known: false, tier: null };
-
-    const response = await fetch(`${baseUrl()}/api/owner-tier/${ownerId}`, {
-      signal: AbortSignal.timeout(3000),
-    });
-    if (!response.ok) return { known: false, tier: null };
-    const body = (await response.json()) as { tier?: string | null };
-    return { known: true, tier: body.tier ?? null };
+    return await fetchTier(ownerId);
   } catch {
     return { known: false, tier: null };
   }
+}
+
+/**
+ * Tarif účtu bez osobní instance po ruce. (TODO-524)
+ *
+ * Sdílené nástroje drží jen instanci sdílených projektů, jejíž `appOwner` je
+ * schválně **cizí** jednorázová identita (viz `evolu.ts`), takže by se ptaly
+ * na tarif někoho, kdo neexistuje. Id účtu si proto berou z procesu, odkud ho
+ * zná i zápis aktivity. Owner secret se tím nikam nedostává: ven jde jen id,
+ * které relay stejně vidí u každé synchronizace.
+ */
+export async function readAccountTier(): Promise<{ known: boolean; tier: string | null }> {
+  const ownerId = getAppOwnerId();
+  if (!ownerId) return { known: false, tier: null };
+  try {
+    return await fetchTier(ownerId);
+  } catch {
+    return { known: false, tier: null };
+  }
+}
+
+async function fetchTier(ownerId: string): Promise<{ known: boolean; tier: string | null }> {
+  const response = await fetch(`${baseUrl()}/api/owner-tier/${ownerId}`, {
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!response.ok) return { known: false, tier: null };
+  const body = (await response.json()) as { tier?: string | null };
+  return { known: true, tier: body.tier ?? null };
 }
 
 async function isFreeOwner(evolu: EvoluInstance): Promise<boolean | null> {
@@ -108,4 +130,17 @@ export async function freeTierNote(
   } catch {
     return "";
   }
+}
+
+/**
+ * Odmítne funkci, kterou tarif účtu nemá. (TODO-524)
+ *
+ * Čte se tarif účtu, ne projektu: tarif je vlastnost účtu a u sdíleného
+ * projektu by se jinak nebylo koho ptát. Nenačtený tarif mlčí, protože
+ * nenačtený tarif není downgrade (app TODO-193).
+ */
+export async function assertTierFeature(feature: TierFeature): Promise<void> {
+  const { known, tier } = await readAccountTier();
+  const refusal = tierFeatureRefusal(feature, tier, known);
+  if (refusal) throw new Error(refusal);
 }

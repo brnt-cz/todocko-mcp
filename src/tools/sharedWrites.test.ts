@@ -165,16 +165,36 @@ describe("tools that write a child of a task", () => {
  * write from forgetting `{ owner }`.
  */
 describe("shared writes pass the permission gate", () => {
-  const GATED_FILES = ["shared.ts", "projectNotes.ts", "projectDocs.ts"];
+  /**
+   * Soubory se hledají, ne vyjmenovávají. (TODO-515)
+   *
+   * Seznam tu byl natvrdo, takže nový soubor se sdílenými zápisy se do
+   * kontroly nedostal, a kdo ho psal, se o tom nedozvěděl. Hledá se každý
+   * soubor nástrojů, který do sdílené instance zapisuje; prázdný výsledek
+   * je sám o sobě chyba, protože by test prošel nad čímkoliv.
+   */
+  const GATED_FILES = readdirSync(toolsDir)
+    .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+    .filter((f) => /projectEvolu\.(insert|update)\(/.test(readFileSync(join(toolsDir, f), "utf8")));
 
-  /** Every top-level `async function`, with its body. */
+  it("najde soubory se sdílenými zápisy vůbec", () => {
+    expect(GATED_FILES.length).toBeGreaterThanOrEqual(3);
+  });
+
+  /**
+   * Každá funkce nejvyšší úrovně i s tělem.
+   *
+   * Nejen `async function`: zápis schovaný v šipkové funkci nebo
+   * v synchronní funkci detektoru dřív unikl, přestože oprávnění potřebuje
+   * stejně. (TODO-515)
+   */
   function functionsOf(file: string): { name: string; body: string }[] {
     const source = readFileSync(join(toolsDir, file), "utf8");
     const found: { name: string; body: string }[] = [];
-    const re = /^(?:export )?async function (\w+)\(/gm;
+    const re = /^(?:export )?(?:async )?function (\w+)\(|^(?:export )?const (\w+)\s*=\s*(?:async )?\(/gm;
     for (let m = re.exec(source); m; m = re.exec(source)) {
       const end = source.indexOf("\n}\n", m.index);
-      found.push({ name: m[1]!, body: source.slice(m.index, end === -1 ? undefined : end) });
+      found.push({ name: (m[1] ?? m[2])!, body: source.slice(m.index, end === -1 ? undefined : end) });
     }
     return found;
   }
@@ -184,15 +204,34 @@ describe("shared writes pass the permission gate", () => {
   const DELEGATES = /\bdeleteSharedTask\(\{/;
   const GATE = /resolveSharedOwner\(args, "(read|write|admin)"\)/;
 
+  /**
+   * Funkce, která si ownera nebere, ale dostává, už za bránou je. (TODO-515)
+   *
+   * `logSharedActivity` a spol. mají `sharedOwner` v parametrech: vyřešil ho
+   * volající, který tím pádem i zkontroloval oprávnění. Samy nemají `args`,
+   * takže by `resolveSharedOwner` neměly z čeho zavolat. Výjimka je schválně
+   * úzká — platí jen pro ownera **v signatuře**, ne pro ownera otevřeného
+   * uvnitř těla.
+   */
+  const RECEIVES_OWNER = /^[^)]*\bsharedOwner\s*:\s*SharedOwner/;
+
   const writers = GATED_FILES.flatMap((file) =>
     functionsOf(file)
       .filter((f) => WRITES.test(f.body) || DELEGATES.test(f.body))
+      .filter((f) => !RECEIVES_OWNER.test(f.body))
       .map((f) => ({ file, ...f })),
   );
 
   it("finds the write functions at all", () => {
     // 39 when this was written: 32 in shared.ts, three each for notes and docs.
     expect(writers.length).toBeGreaterThanOrEqual(39);
+  });
+
+  it("výjimka platí jen na ownera ze signatury, ne na cokoliv s tím slovem", () => {
+    expect(RECEIVES_OWNER.test('function f(sharedOwner: SharedOwner) {')).toBe(true);
+    // Owner otevřený uvnitř těla výjimku nedostane: taková funkce bránu
+    // obejít může, a právě proto tu ten test je.
+    expect(RECEIVES_OWNER.test('function f(args: X) {\n  const sharedOwner: SharedOwner = open();')).toBe(false);
   });
 
   it("every one of them asks for write or admin access", () => {
