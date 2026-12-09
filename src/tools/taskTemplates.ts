@@ -1,3 +1,4 @@
+import { assertTierFeature } from "./tierWarning.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString100, String as EvoluString, Int } from "@evolu/common";
 import { SQLITE_TRUE, type ProjectId, type TaskTemplateId, type EvoluInstance } from "../evolu.js";
@@ -174,6 +175,7 @@ async function createTaskTemplate(
   evolu: EvoluInstance,
   args: { name: string; taskName?: string; description?: string; priority?: string; estimate?: number; projectId?: string; checklistItems?: string[]; tagIds?: string[] }
 ) {
+  await assertTierFeature("hasTaskTemplates");
   assertMaxLength(args.name, MAX_NAME_LENGTH, "name");
   const posQuery = evolu.createQuery((db: any) =>
     db.selectFrom("taskTemplate").select(["position"]).where("isDeleted", "is not", SQLITE_TRUE).orderBy("position", "desc").limit(1)

@@ -1,3 +1,4 @@
+import { assertTierFeature } from "./tierWarning.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString100, NonEmptyTrimmedString1000, Int } from "@evolu/common";
 import { SQLITE_TRUE, type TaskId, type TagId, type ProjectId, type UserId, type DeploymentStageId, type EvoluInstance, getSyncHealth, getAppOwnerId } from "../evolu.js";
@@ -728,6 +729,12 @@ async function createTask(
   // Validate field lengths up-front for clear errors (Evolu caps these).
   assertMaxLength(args.name, 100, "name");
   assertMaxLength(args.description, MAX_RICH_TEXT_LENGTH, "description");
+  // Opakování je placená funkce; úkol bez ní vznikne, jen se nebude opakovat,
+  // a agent se to musí dozvědět teď, ne až uživatel čeká na další kolo.
+  // (TODO-524)
+  if (args.recurrenceType && args.recurrenceType !== "none") {
+    await assertTierFeature("hasRecurringTasks");
+  }
 
   // Get project to generate task code
   const projectQuery = evolu.createQuery((db: any) =>
@@ -1200,6 +1207,7 @@ async function bulkUpdateTasks(
     sprintNumber?: number | null;
   }
 ) {
+  await assertTierFeature("hasBulkActions");
   if (!args.taskIds || args.taskIds.length === 0) {
     throw new Error("taskIds array is required and must not be empty");
   }
@@ -1335,6 +1343,7 @@ async function bulkDeleteTasks(
   evolu: EvoluInstance,
   args: { taskIds: string[] }
 ) {
+  await assertTierFeature("hasBulkActions");
   if (!args.taskIds || args.taskIds.length === 0) {
     throw new Error("taskIds array is required and must not be empty");
   }

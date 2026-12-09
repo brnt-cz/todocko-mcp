@@ -799,6 +799,27 @@ When the tier cannot be read - relay down or slow - nothing is refused. An
 unread tier is not a downgrade; the app learned that when a relay outage
 capped paying users at free limits.
 
+Shared uploads follow the plan too (TODO-524). They could not before,
+because they hold the shared-project instance whose `appOwner` is a
+throwaway identity on purpose, so asking it for a tier asked about somebody
+who does not exist. `readAccountTier()` takes the account id from the
+process instead, the same way activity writes do. Nothing leaves the
+machine but an id the relay sees on every sync.
+
+### Paid features are refused, not hidden
+
+Deployment stages, task templates, recurring tasks, tags and bulk actions
+are plan features in the app, and MCP ran all of them without looking. An
+agent would create a deployment stage or a template for a free account,
+report success, and the user would find nothing in the app and have no way
+to delete it. Tags were worse: the tag exists, tasks carry it, and no
+filter shows it.
+
+`assertTierFeature()` refuses them now, with a message naming the plan that
+has the feature. The rule the app learned in TODO-308 applies here as well:
+a plan feature has to be turned off, not just hidden. An unread tier stays
+silent, as everywhere else.
+
 ### Parity with the app
 
 The app's schema and its synced settings are mirrored here, and the two drift

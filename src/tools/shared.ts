@@ -35,6 +35,8 @@ import { safeLoadQuery, effectiveCreatedAt, resolveCompletedAt, type SharedProje
 import { resolveSharedOwner, loadSharedProjectRef, logSharedActivity, logSharedTaskChanges, logSharedProjectChanges, OWNER_SECRET_DESCRIPTION } from "./sharedAccess.js";
 import { loadOwnerSideRecords, recordMemberGrant } from "./ownerGrants.js";
 import { resolveVerifiedPermission, effectivePermission } from "../memberVerification.js";
+import { readAccountTier } from "./tierWarning.js";
+import { tierAttachmentRefusal, tierFeatureRefusal, type TierFeature } from "./pure.js";
 import { createMutationWaiter, assertMutation, assertMaxLength, RichTextString, MAX_RICH_TEXT_LENGTH, resolveDownloadPath, resolveUploadPath, assertAttachmentSize, topPositionForNewTask, defaultTagIdsForProject, assertRowExists, assertValidProjectCode, nextTaskCode, assertTaskCodeForProject, withTaskCodeLock, pickSharedProjectRow } from "./helpers.js";
 
 export const sharedTools: Tool[] = [
@@ -3076,6 +3078,21 @@ async function uploadSharedNoteAttachment(
   assertAttachmentSize(fileContent);
 
   const sharedOwner = await resolveSharedOwner(args, "write");
+  /*
+   * Tarif platí i pro sdílené přílohy. (TODO-524)
+   *
+   * Osobní cesty kontrolu mají, tyhle dvě ne, protože nemají po ruce osobní
+   * instanci; `readAccountTier` si id účtu vezme z procesu. U sdíleného
+   * projektu je to dražší než u osobního: objem se počítá do kvóty skupiny
+   * ownera na relayi, takže velký soubor platí celý tým.
+   *
+   * Počet příloh se tu nepočítá, jen velikost: dotaz na existující přílohy
+   * poznámky by znamenal další kolo do sdílené instance kvůli číslu, které
+   * aplikace u poznámek taky nehlídá.
+   */
+  const noteTier = await readAccountTier();
+  const noteRefusal = tierAttachmentRefusal(fileContent, noteTier.tier, 0, noteTier.known);
+  if (noteRefusal) throw new Error(noteRefusal);
   useSharedOwner(sharedOwner);
   await new Promise((resolve) => setTimeout(resolve, 1000));
 
@@ -3283,6 +3300,9 @@ async function uploadSharedAttachment(
   assertAttachmentSize(fileContent);
 
   const sharedOwner = await resolveSharedOwner(args, "write");
+  // Tarif i tady, viz uploadSharedNoteAttachment. Počet příloh úkolu se
+  // dopočítá níž, až bude po ruce dotaz na jeho přílohy. (TODO-524)
+  const uploadTier = await readAccountTier();
   useSharedOwner(sharedOwner);
   await new Promise((resolve) => setTimeout(resolve, 1000));
 
@@ -3293,6 +3313,18 @@ async function uploadSharedAttachment(
     );
     const tasks = ((await projectEvolu.loadQuery(taskQuery)) as any[]).filter((t) => (t.ownerId as string) === (sharedOwner.id as string));
     if (tasks.length === 0) throw new Error("Task not found in this shared project");
+
+    // Tarif: velikost i počet, stejně jako u osobní přílohy. Počítá se až
+    // tady, kde je instance po ruce a úkol ověřený. (TODO-524)
+    if (uploadTier.known) {
+      const existingQuery = projectEvolu.createQuery((db: any) =>
+        db.selectFrom("attachment").select(["id", "ownerId"]).where("taskId", "=", args.taskId as TaskId).where("isDeleted", "is not", SQLITE_TRUE)
+      );
+      const existing = ((await projectEvolu.loadQuery(existingQuery)) as any[])
+        .filter((a) => (a.ownerId as string) === (sharedOwner.id as string));
+      const refusal = tierAttachmentRefusal(fileContent, uploadTier.tier, existing.length, true);
+      if (refusal) throw new Error(refusal);
+    }
 
     // Obsah binárně a po kusech (TODO-396). Každý kus nese `ownerId`, jinak by
     // spadl pod throwaway ownera a nikdo by ho nenašel.

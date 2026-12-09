@@ -1,3 +1,4 @@
+import { assertTierFeature } from "./tierWarning.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString100, String as EvoluString } from "@evolu/common";
 import { SQLITE_TRUE, type TaskId, type TagId, type TaskTagId, type ProjectId, type EvoluInstance } from "../evolu.js";
@@ -198,6 +199,7 @@ async function createTag(
   evolu: EvoluInstance,
   args: { name: string; color?: string; projectId?: string; isDefault?: boolean }
 ) {
+  await assertTierFeature("hasTags");
   // Jméno řekne své, ne Evolu svou hláškou bez názvu pole. (TODO-515)
   assertMaxLength(args.name, MAX_NAME_LENGTH, "name");
   const waiter = createMutationWaiter();

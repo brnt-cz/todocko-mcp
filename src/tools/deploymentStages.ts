@@ -1,3 +1,4 @@
+import { assertTierFeature } from "./tierWarning.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString100, Int } from "@evolu/common";
 import { SQLITE_TRUE, type ProjectId, type DeploymentStageId, type EvoluInstance } from "../evolu.js";
@@ -81,6 +82,7 @@ async function createDeploymentStage(
   evolu: EvoluInstance,
   args: { projectId: string; name: string; color?: string; position?: number }
 ) {
+  await assertTierFeature("hasDeploymentStages");
   let position = args.position;
   if (position === undefined) {
     const posQuery = evolu.createQuery((db: any) =>
