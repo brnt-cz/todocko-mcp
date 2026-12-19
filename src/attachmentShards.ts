@@ -53,7 +53,7 @@ function acquire(owner: ShardOwner): void {
   const transports = getRelayServers().map((url) =>
     createOwnerWebSocketTransport({ url, ownerId: owner.id }),
   ) as unknown as readonly [OwnerWebSocketTransport, ...OwnerWebSocketTransport[]];
-  registrations.set(key, { unuse: (evolu as any).useOwner(owner, transports), count: 1 });
+  registrations.set(key, { unuse: evolu.useOwner(owner, { transports }), count: 1 });
 }
 
 function release(owner: ShardOwner): void {
