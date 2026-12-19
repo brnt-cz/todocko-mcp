@@ -23,17 +23,20 @@ export const agentIntentTools: Tool[] = [
     name: "td_set_intent",
     description:
       "Say what you are working on. The app shows it in the agent status pill instead of the mechanical " +
-      "'calls update_task' line, until you change it. Pass an empty intent to clear it. " +
+      "'calls update_task' line, until you change it. Pass an empty intent (or none) to clear it. " +
       "In-memory for this session only; nothing is written to the user's data.",
     inputSchema: {
       type: "object",
       properties: {
         intent: {
           type: "string",
-          description: `What you are doing, in a few words, max ${MAX_INTENT_LENGTH} characters. Empty clears it.`,
+          description: `What you are doing, in a few words, max ${MAX_INTENT_LENGTH} characters. Empty or omitted clears it.`,
         },
       },
-      required: ["intent"],
+      // Not `required`: the shared argument check treats "" as missing, so the
+      // documented way to clear the intent was refused before it reached the
+      // handler. The unit tests called the handler directly and never saw it;
+      // a run through the real server did. (TODO-535)
     },
   },
 ];

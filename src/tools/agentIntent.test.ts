@@ -3,6 +3,7 @@ import { normalizeIntent, applyIntent, MAX_INTENT_LENGTH } from "../agentStatus.
 import { setAgentIntent, getAgentIntent } from "../statusReporting.js";
 import { handleAgentIntentTool } from "./agentIntent.js";
 import { tools } from "./index.js";
+import { assertRequiredArgs } from "./pure.js";
 
 /**
  * Záměr v pilulce. (TODO-535)
@@ -65,10 +66,13 @@ describe("applyIntent", () => {
 });
 
 describe("td_set_intent", () => {
-  it("je zaregistrovaný a žádá si záměr", () => {
+  it("je zaregistrovaný a nabízí argument záměru", () => {
     const tool = tools.find((t) => t.name === "td_set_intent");
     expect(tool).toBeDefined();
-    expect((tool!.inputSchema as { required?: string[] }).required).toEqual(["intent"]);
+    const schema = tool!.inputSchema as { properties?: Record<string, unknown>; required?: string[] };
+    expect(Object.keys(schema.properties ?? {})).toEqual(["intent"]);
+    // Povinný být nesmí: prázdný záměr ho ruší (viz test zrušení níže).
+    expect(schema.required ?? []).not.toContain("intent");
   });
 
   it("uloží záměr a řekne, co se bude ukazovat", async () => {
@@ -86,6 +90,20 @@ describe("td_set_intent", () => {
     expect(result.intent).toBeNull();
     expect(getAgentIntent()).toBeNull();
     expect(result.note).toContain("cleared");
+  });
+
+  /**
+   * Prázdný záměr musí projít i společnou kontrolou argumentů, kterou server
+   * pouští před každým nástrojem. Ta bere "" jako chybějící povinný argument,
+   * takže zrušení záměru server odmítl dřív, než se dostalo sem. Test výše
+   * volá handler napřímo a tohle neviděl; přišlo se na to až během přes
+   * skutečný server. (TODO-535)
+   */
+  it("zrušení projde kontrolou argumentů serveru", () => {
+    const schema = tools.find((t) => t.name === "td_set_intent")!.inputSchema as any;
+
+    expect(() => assertRequiredArgs("td_set_intent", { intent: "" }, schema)).not.toThrow();
+    expect(() => assertRequiredArgs("td_set_intent", {}, schema)).not.toThrow();
   });
 
   it("zkrácení se řekne, nestane se potichu", async () => {
