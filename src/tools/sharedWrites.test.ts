@@ -141,10 +141,9 @@ describe("tools that write a child of a task", () => {
     "tools/shared.ts:createSharedTask": "default tags of the task it has just inserted",
     "tools/tasks.ts:applyDefaultTags": "default tags of the task createTask has just inserted",
     "tools/sharedAccess.ts:logSharedActivity": "history row, written by a caller that has checked",
-    // OPEN, found by this test and not decided in TODO-534.
-    "tools/tags.ts:addTagToTask": "OPEN: assigns a tag to a task id it never checks",
-    "tools/shared.ts:addSharedTagToTask": "OPEN: assigns a tag to a task id it never checks",
-    "tools/mentions.ts:createMention": "OPEN: optional taskId never checked; may also name a shared task",
+    // Left open in TODO-534: taskId is optional here and may name a task in a
+    // shared project, which this personal-instance tool cannot look up.
+    "tools/mentions.ts:createMention": "optional taskId, may name a shared task",
   };
 
   const writers = sources

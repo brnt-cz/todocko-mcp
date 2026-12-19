@@ -834,7 +834,12 @@ async function createTask(
     } as any, { onSuccess: waiter.onSuccess, onError: waiter.onError });
 
     // Touch the task with update to set updatedAt (Evolu only sets it on update, not insert)
-    evolu.update("task", { id: result.id, status: args.status || "todo" } as any);
+    // Checked like the insert: a refused touch used to be swallowed. (TODO-534)
+    assertMutation("createTask", evolu.update(
+      "task",
+      { id: result.id, status: args.status || "todo" } as any,
+      { onSuccess: waiter.onSuccess, onError: waiter.onError }
+    ));
 
     await waiter.waitForLocal();
     return { result, taskCode };

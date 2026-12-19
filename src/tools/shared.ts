@@ -2637,6 +2637,10 @@ async function addSharedTagToTask(
   useSharedOwner(sharedOwner);
   await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    // A tag on a task id that does not exist, or sits in the trash, is a row
+    // nothing ever shows. Same check as the other task children. (TODO-534)
+    await assertRowExists(projectEvolu, "task", args.taskId, "Task", sharedOwner.id as string, true);
+
     // Idempotent, like the app-instance tool: a second assignment must not add a
     // second taskTag row, or the tag shows twice and one removal leaves it there.
     const existingQuery = projectEvolu.createQuery((db: any) =>
@@ -3355,12 +3359,14 @@ async function uploadSharedAttachment(
       size: Int.orThrow(size),
     }, { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError });
 
+    // A refused chunk loses the content while the header says it is there,
+    // so every chunk reports to the same waiter. (TODO-534)
     chunks.forEach((bytes, index) => {
-      projectEvolu.insert("attachmentChunk", {
+      assertMutation("uploadSharedAttachment", projectEvolu.insert("attachmentChunk", {
         attachmentId: result.id as AttachmentId,
         index: Int.orThrow(index),
         bytes,
-      }, { owner: sharedOwner });
+      }, { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }));
     });
 
     logSharedActivity(sharedOwner, { taskId: args.taskId, action: "added", entityType: "attachment", newValue: filename });

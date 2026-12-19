@@ -46,12 +46,6 @@ const UNCHECKED: Record<string, string> = {
   "tools/tasks.ts:cascadeDeleteTaskChildren:worklog": "tombstones, see its doc comment",
   "tools/tasks.ts:cascadeDeleteTaskChildren:attachment": "tombstones, see its doc comment",
   "tools/tasks.ts:cascadeDeleteTaskChildren:taskLink": "tombstones, see its doc comment",
-  // OPEN: found by this test, not decided in TODO-534. Listed so the rest is
-  // held; each one needs a decision, not company.
-  "tools/tasks.ts:createTask:task": "OPEN: the updatedAt touch, twin of the one fixed in createSharedTask",
-  "tools/attachments.ts:uploadAttachment:attachmentChunk": "OPEN: content chunks written without a check",
-  "tools/attachments.ts:deleteAttachment:attachmentChunk": "OPEN: chunk tombstones written without a check",
-  "tools/shared.ts:uploadSharedAttachment:attachmentChunk": "OPEN: content chunks written without a check",
 };
 
 const keyOf = (s: WriteSite) => `${s.file}:${s.enclosing?.name ?? "<top level>"}:${s.table ?? "?"}`;

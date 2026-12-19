@@ -117,6 +117,10 @@ export function createMutationWaiter(): {
       assertStored();
       // Then wait for network round-trip
       await new Promise((resolve) => setTimeout(resolve, NETWORK_DELAY_MS));
+      // The first callback settles the wait, so with several writes on one
+      // waiter a later refusal arrives after it. Checked again here, or a
+      // refused chunk or cascade row would still end in success. (TODO-534)
+      assertStored();
     },
   };
 }
