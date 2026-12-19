@@ -7,8 +7,13 @@ const useOwner = vi.fn(() => unuse);
 const unuse = vi.fn();
 const deleteOwner = vi.fn(async () => ({ ok: true }));
 
-vi.mock("./evolu.js", () => ({
-  getAppOwner: () => ({ id: "account", encryptionKey: new Uint8Array(32) }),
+vi.mock("./evolu.js", async () => {
+  // A fixed account secret, so the shard owners below are a known vector.
+  // (TODO-534)
+  const { createAppOwner } = await vi.importActual<typeof import("@evolu/common")>("@evolu/common");
+  const appOwner = createAppOwner(new Uint8Array(32).fill(7) as never);
+  return {
+  getAppOwner: () => appOwner,
   getAppOwnerId: () => "account",
   getEvolu: () => ({
     name: "todocko",
@@ -24,13 +29,14 @@ vi.mock("./evolu.js", () => ({
       return () => listeners.delete(listener);
     },
   }),
-}));
+  };
+});
 
-vi.mock("@evolu/common", () => ({
-  deriveShardOwner: (_owner: unknown, path: readonly string[]) => ({
-    id: `shard-${path[1]}`,
-    writeKey: new Uint8Array([1, 2, 3]),
-  }),
+// The real deriveShardOwner, not a stand-in. A mock that ignored the path let
+// a change of `['attachment', id]` pass, and then MCP could not read a single
+// attachment uploaded by the app. (TODO-534)
+vi.mock("@evolu/common", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@evolu/common")>()),
   createOwnerWebSocketTransport: ({ url }: { url: string }) => ({ type: "WebSocket", url }),
 }));
 
@@ -54,6 +60,15 @@ import {
   waitForOwnerSynced,
   withShardContent,
 } from "./attachmentShards.js";
+import { readFileSync, existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { findAppDb, appIsPresent } from "./appSchemaParse.ts";
+import { readSrc, parse, callsIn, calleeName, functionBody, type Node } from "./testing/guardSource.js";
+
+/** Shard owners of the fixed account above, for attachments a1 and a2. */
+const A1 = "pcn5ztgyFuwzaxMYXFcPvA";
+const A1_WRITE_KEY = "RmA2PDw4JsV_8UvaTDgQIQ";
+const A2 = "CdK1hgUow_6ekrGD--xW-w";
 
 const markSynced = (ownerId: string) => {
   syncedOwners.add(ownerId);
@@ -81,21 +96,52 @@ afterEach(() => {
 describe("odvozeni shardu", () => {
   it("cesta i owner vychazeji z id prilohy, takze neni co ukladat", () => {
     expect(attachmentShardPath("a1")).toBe("attachment/a1");
-    expect(shardOwnerOf("attachment/a1").id).toBe("shard-a1");
-    expect(shardOwnerOf("attachment/a2").id).toBe("shard-a2");
+    // Known vector: deriveShardOwner(createAppOwner(32 x 0x07), ['attachment', id]),
+    // computed with @evolu/common 8.28.0 in both MCP and the app. A different
+    // path or a different split of `contentShard` gives a different owner, and
+    // the content the app uploaded is then out of reach. (TODO-534)
+    expect(shardOwnerOf("attachment/a1").id).toBe(A1);
+    expect(Buffer.from(shardOwnerOf("attachment/a1").writeKey).toString("base64url")).toBe(A1_WRITE_KEY);
+    expect(shardOwnerOf("attachment/a2").id).toBe(A2);
+  });
+
+  it("derives the shard owner from the same path as the app (TODO-534)", () => {
+    // The vector above pins MCP. This pins the app to the same path, as far as
+    // it can be read without running the app's Evolu.
+    const pathArgs = (source: string, file: string) =>
+      callsIn(parse(source, file).program)
+        .filter((c) => calleeName(c) === "deriveShardOwner")
+        .map((c) => {
+          const arr = c.arguments[1];
+          expect(arr?.type, `${file}: the path is an array literal`).toBe("ArrayExpression");
+          return arr.elements.map((e: Node) => (e.type === "Literal" ? `'${e.value}'` : e.type === "Identifier" ? e.name : e.type));
+        });
+    const mcp = pathArgs(readSrc("attachmentShards.ts"), "attachmentShards.ts");
+    expect(mcp).toEqual([["'attachment'", "attachmentId"]]);
+    const appFile = resolve(findAppDb(), "attachmentShards.ts");
+    if (!appIsPresent(findAppDb())) return;
+    expect(existsSync(appFile), "the app's attachmentShards.ts moved").toBe(true);
+    const appSource = readFileSync(appFile, "utf8");
+    expect(pathArgs(appSource, "app/attachmentShards.ts")).toEqual(mcp);
+    // And the app splits `contentShard` the same way before deriving.
+    const appBody = functionBody(appSource, "attachmentShardOwner", "app/attachmentShards.ts");
+    expect(appBody).toContain("const [, attachmentId = ''] = contentShard.split('/')");
+    expect(functionBody(readSrc("attachmentShards.ts"), "shardOwnerOf", "attachmentShards.ts")).toContain(
+      'const [, attachmentId = ""] = contentShard.split("/");',
+    );
   });
 });
 
 describe("waitForOwnerSynced", () => {
   it("vrati true, jakmile Evolu ownera ohlasi jako vyrovnaneho", async () => {
-    const pending = waitForOwnerSynced("shard-a1");
-    markSynced("shard-a1");
+    const pending = waitForOwnerSynced(A1);
+    markSynced(A1);
     await expect(pending).resolves.toBe(true);
   });
 
   it("po vyprseni casu vrati false, ne chybu", async () => {
     vi.useFakeTimers();
-    const pending = waitForOwnerSynced("shard-a1", 1_000);
+    const pending = waitForOwnerSynced(A1, 1_000);
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(pending).resolves.toBe(false);
   });
@@ -104,14 +150,14 @@ describe("waitForOwnerSynced", () => {
 describe("publishShard", () => {
   it("prihlasi shard do skupiny uctu a po nahrani registraci zrusi", async () => {
     const pending = publishShard("attachment/a1");
-    markSynced("shard-a1");
+    markSynced(A1);
     await expect(pending).resolves.toBe(true);
 
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://relay.example/api/owner-group");
     expect(JSON.parse((init as RequestInit).body as string)).toEqual({
       ownerId: "account",
-      members: ["shard-a1"],
+      members: [A1],
     });
     expect(useOwner).toHaveBeenCalledTimes(1);
     expect(unuse).toHaveBeenCalledTimes(1);
@@ -121,7 +167,7 @@ describe("publishShard", () => {
     // Skupina je o kvote; obsah se musi ulozit tak jako tak.
     fetchMock.mockRejectedValueOnce(new Error("offline"));
     const pending = publishShard("attachment/a1");
-    markSynced("shard-a1");
+    markSynced(A1);
     await expect(pending).resolves.toBe(true);
   });
 
@@ -135,7 +181,7 @@ describe("publishShard", () => {
 
 describe("withShardContent", () => {
   it("drzi jedinou registraci pro oba ctenare", async () => {
-    syncedOwners.add("shard-a1");
+    syncedOwners.add(A1);
     let releaseFirst = () => {};
     const first = withShardContent("attachment/a1", () => new Promise<string>((resolve) => {
       releaseFirst = () => resolve("prvni");
@@ -166,8 +212,8 @@ describe("deleteShard", () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://relay.example/api/owner-data");
     expect(JSON.parse((init as RequestInit).body as string)).toEqual({
-      ownerId: "shard-a1",
-      writeKey: Buffer.from([1, 2, 3]).toString("base64url"),
+      ownerId: A1,
+      writeKey: A1_WRITE_KEY,
     });
   });
 

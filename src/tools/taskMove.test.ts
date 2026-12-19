@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { decideMove, assigneeAfterMove, crossesInstances, type TaskLocation } from "./taskMove.js";
 import { findAppDb, appIsPresent } from "../appSchemaParse.ts";
 
@@ -52,6 +53,15 @@ describe("decideMove", () => {
     expect(crossesInstances(shared("o1", "p1", true, "admin"), shared("o1", "p2", true, "admin"))).toBe(false);
   });
 
+  it("calls a move into your own shared project two way, and still warns about mentions (TODO-534)", () => {
+    // The owner can take the task back out, so the confirmation must not
+    // call it one way. Mentions are lost all the same: the shared schema has
+    // no table for them.
+    const d = decideMove(personal("p1"), shared("o1", "p2", true, "admin"));
+    expect(d.ok).toBe(true);
+    if (d.ok) expect(d.plan).toEqual({ crossesInstances: true, oneWay: false, losses: ["mentions"] });
+  });
+
   it("loses nothing inside one instance", () => {
     const d = decideMove(personal("p1"), personal("p2"));
     expect(d.ok).toBe(true);
@@ -87,18 +97,66 @@ describe("assigneeAfterMove", () => {
  *
  * Only where both checkouts exist; the rules above are checked everywhere.
  * This catches the app changing a rule without this copy following.
+ *
+ * It runs the app's own functions over every pair of locations and compares
+ * the answers, instead of looking for a few lines of the app's source. A rule
+ * can change without touching those lines, and a reformat can touch them
+ * without changing a rule. The app's taskMove.ts imports only `canWrite` and
+ * types, so it loads here without Evolu or Vue. (TODO-534)
  */
+const LOCATIONS: TaskLocation[] = [
+  personal(null),
+  personal("p1"),
+  personal("p2"),
+  shared("o1", "p1", true, "admin"),
+  shared("o1", "p2", true, "admin"),
+  shared("o1", "p1", false, "write"),
+  shared("o1", "p1", false, "read"),
+  shared("o2", "p3", false, "admin"),
+  shared("o2", "p3", false, "write"),
+  shared("o2", "p3", false, "read"),
+  shared("o2", "p3", true, "write"),
+  shared("o2", "p3", false, ""),
+];
+
+const ASSIGNEE_CONTEXTS = [
+  {},
+  { translated: "a1" },
+  { translated: null, targetMemberIds: ["a1"] },
+  { translated: "a1", targetMemberIds: ["a1"] },
+  { targetMemberIds: ["u1"] },
+  { translated: "a2", targetMemberIds: ["a1"] },
+];
+
 describe.skipIf(!appIsPresent(findAppDb()))("the port still matches the app", () => {
-  it("has the same refusal reasons and losses", () => {
-    const appFile = resolve(findAppDb(), "taskMove.ts");
+  const appFile = resolve(findAppDb(), "taskMove.ts");
+
+  it("finds the app's taskMove.ts", () => {
     expect(existsSync(appFile), "the app's taskMove.ts moved").toBe(true);
-    const src = readFileSync(appFile, "utf-8");
-    for (const reason of ["source-not-owned", "target-read-only", "same-project"]) {
-      expect(src, `the app no longer knows ${reason}`).toContain(`'${reason}'`);
+  });
+
+  it("decides every move the same way as the app", async () => {
+    const app = await import(pathToFileURL(appFile).href);
+    for (const from of LOCATIONS) {
+      for (const to of LOCATIONS) {
+        expect(decideMove(from, to), `${JSON.stringify(from)} -> ${JSON.stringify(to)}`).toEqual(app.decideMove(from, to));
+      }
     }
-    expect(src).toContain("export type MoveLoss = 'mentions'");
-    // The two rules this port is most likely to get wrong if the app moves on.
-    expect(src).toContain("oneWay: crosses && target.kind === 'shared' && !target.isOwner");
-    expect(src).toContain("if (source.kind === 'shared' && crosses && !source.isOwner)");
+  });
+
+  it("keeps or drops the assignee the same way as the app", async () => {
+    const app = await import(pathToFileURL(appFile).href);
+    for (const from of LOCATIONS) {
+      for (const to of LOCATIONS) {
+        for (const assignee of [null, undefined, "u1", "a1"]) {
+          for (const context of ASSIGNEE_CONTEXTS) {
+            expect(
+              assigneeAfterMove(from, to, assignee, context),
+              `${JSON.stringify(from)} -> ${JSON.stringify(to)}, ${assignee}, ${JSON.stringify(context)}`,
+            ).toBe(app.assigneeAfterMove(from, to, assignee, context));
+          }
+        }
+      }
+    }
   });
 });
