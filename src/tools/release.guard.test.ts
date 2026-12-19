@@ -45,7 +45,16 @@ describe("release workflow", () => {
 
   it("stages the release instead of publishing it", () => {
     expect(CODE).toContain("npm stage publish");
-    expect(CODE).not.toMatch(/run: npm publish/);
+    // Any `npm publish` that is not `npm stage publish`, also inside a
+    // `run: |` block or with extra spaces, not only `run: npm publish`.
+    // (TODO-534)
+    expect(CODE).not.toMatch(/(?<!stage\s+)npm\s+publish\b/);
+  });
+
+  it("uses no secret but GITHUB_TOKEN, since it publishes over OIDC (TODO-534)", () => {
+    // NODE_AUTH_TOKEN and NPM_TOKEN are only two names. A token under any
+    // other name, read as secrets.X or secrets['X'], undoes the same thing.
+    expect(CODE).not.toMatch(/secrets\s*(?:\.\s*|\[\s*['"])(?!GITHUB_TOKEN\b)/);
   });
 
   it("keeps the provenance signature", () => {
