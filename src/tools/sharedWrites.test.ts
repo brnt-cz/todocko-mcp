@@ -1,7 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync } from "fs";
-import { join, dirname } from "path";
-import { fileURLToPath } from "url";
+import { parse, walk, callsIn, calleeName, type Node, type Parsed, type FunctionSite } from "../testing/guardSource.js";
+import {
+  sharedWriteSitesIn,
+  writeSitesIn,
+  parsedSources,
+  outermostFunctions,
+  propertyValue,
+  hasKey,
+  unwrap,
+  type WriteSite,
+} from "../testing/writeSites.js";
 
 /**
  * Every write to the shared instance must name the owner (TODO-299).
@@ -19,89 +27,98 @@ import { fileURLToPath } from "url";
  * A source-level check because there is no way to unit test this: the failure
  * only shows up against a live Evolu instance, and the wrong calls looked
  * exactly like the right ones.
+ *
+ * Parsed since TODO-534. The regex knew only the name `projectEvolu`, only
+ * `insert` and `update`, only src/tools, and took `owner` from anywhere in the
+ * text of the call, a comment or the row's values included.
  */
 
-const toolsDir = dirname(fileURLToPath(import.meta.url));
+const sources = parsedSources();
 
-interface Site { line: number; text: string; hasOwner: boolean }
-
-/**
- * Read to the end of the call by balancing parentheses rather than scanning a
- * fixed number of lines. A window is what made the first version of this test
- * flag createSharedTask, whose `owner` sits 26 lines below the call.
- */
-function sharedWriteSites(source: string): Site[] {
-  const lines = source.split("\n");
-  const sites: Site[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const start = lines[i]!.search(/projectEvolu\.(insert|update)\(/);
-    if (start < 0) continue;
-    let depth = 0, started = false, body = "";
-    for (let j = i; j < lines.length && j < i + 80; j++) {
-      const line = lines[j]!;
-      for (const ch of j === i ? line.slice(start) : line) {
-        if (ch === "(") { depth++; started = true; }
-        else if (ch === ")") depth--;
-        body += ch;
-        if (started && depth === 0) break;
-      }
-      body += "\n";
-      if (started && depth === 0) break;
-    }
-    sites.push({
-      line: i + 1,
-      text: lines[i]!.trim(),
-      hasOwner: /\bowner:\s*(shared)?[Oo]wner\b(?!\.)/.test(body),
-    });
-  }
-  return sites;
+/** `{ owner: x }` or `{ owner }` in the options, the third argument. Nowhere else. */
+function namesOwner(site: WriteSite): boolean {
+  const value = unwrap(propertyValue(site.options, "owner"));
+  return value?.type === "Identifier" && value.name !== "undefined";
 }
 
-const sourceFiles = readdirSync(toolsDir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+const sharedSites = sources.flatMap(({ file, parsed }) => sharedWriteSitesIn(parsed, file));
 
-// The compiled copy under dist/ is picked up by vitest too and holds .js, not
-// .ts. Skipping there keeps this from failing for the wrong reason.
-describe.skipIf(sourceFiles.length === 0)("writes to the shared instance", () => {
+describe("writes to the shared instance", () => {
   it("finds the call sites at all, so a silent zero cannot pass", () => {
-    const total = sourceFiles.reduce(
-      (n, f) => n + sharedWriteSites(readFileSync(join(toolsDir, f), "utf8")).length,
-      0,
-    );
-    expect(total).toBeGreaterThan(30);
+    // 44 when this was written.
+    expect(sharedSites.length).toBeGreaterThanOrEqual(40);
   });
 
-  it("every projectEvolu write names the owner", () => {
-    const missing: string[] = [];
-    for (const file of sourceFiles) {
-      for (const s of sharedWriteSites(readFileSync(join(toolsDir, file), "utf8"))) {
-        if (!s.hasOwner) missing.push(`${file}:${s.line} ${s.text}`);
-      }
-    }
+  it("every shared write names the owner", () => {
+    const missing = sharedSites.filter((s) => !namesOwner(s)).map((s) => `${s.file}:${s.line} ${s.method}("${s.table}")`);
     expect(missing).toEqual([]);
   });
 });
 
 describe("the detector itself", () => {
+  const shared = (src: string) => sharedWriteSitesIn(parse(src, "probe.ts"), "probe.ts");
+  const wrap = (body: string) => `async function f() {\n  const projectEvolu = getProjectEvolu();\n  ${body}\n}`;
+
   it("flags a write with no owner", () => {
-    const bad = `projectEvolu.insert("projectNote", {\n  title: "x",\n}, { onSuccess: waiter.onSuccess, onError: waiter.onError });`;
-    expect(sharedWriteSites(bad)[0]!.hasOwner).toBe(false);
+    const [s] = shared(wrap('projectEvolu.insert("projectNote", { title: "x" }, { onSuccess: w.onSuccess, onError: w.onError });'));
+    expect(namesOwner(s!)).toBe(false);
   });
 
   it("flags the pre-8.20.3 ownerId, which Evolu now ignores", () => {
-    const old = `projectEvolu.insert("projectNote", {\n  title: "x",\n}, { ownerId: owner.id, onSuccess: waiter.onSuccess, onError: waiter.onError });`;
-    expect(sharedWriteSites(old)[0]!.hasOwner).toBe(false);
+    const [s] = shared(wrap('projectEvolu.insert("projectNote", { title: "x" }, { ownerId: owner.id });'));
+    expect(namesOwner(s!)).toBe(false);
   });
 
-  it("accepts a write that has one", () => {
-    const good = `projectEvolu.insert("projectNote", {\n  title: "x",\n}, { owner: owner, onSuccess: waiter.onSuccess, onError: waiter.onError });`;
-    expect(sharedWriteSites(good)[0]!.hasOwner).toBe(true);
+  it("accepts a write that has one, written out or shorthand", () => {
+    const s = shared(wrap('projectEvolu.insert("n", {}, { owner: sharedOwner });\nprojectEvolu.upsert("n", {}, { owner } as any);'));
+    expect(s.map(namesOwner)).toEqual([true, true]);
+  });
+
+  it("does not take owner from the row's values or from a comment", () => {
+    const s = shared(wrap('projectEvolu.update("n", { owner: sharedOwner }, { onError }); // { owner: sharedOwner }\nprojectEvolu.update("n", {} /* owner: sharedOwner */);'));
+    expect(s.map(namesOwner)).toEqual([false, false]);
+  });
+
+  it("finds upsert, any variable bound to getProjectEvolu() and the call itself", () => {
+    const src = [
+      "function a() {",
+      "  const pe = getProjectEvolu()!;",
+      '  pe.upsert("n", {});',
+      "}",
+      'function b() { getProjectEvolu()!.insert("n", {}); }',
+      'function c(evolu) { evolu.insert("n", {}); }',
+    ].join("\n");
+    expect(shared(src).map((s) => `${s.method}:${s.line}`)).toEqual(["upsert:3", "insert:5"]);
+  });
+
+  it("a binding counts only inside its own function", () => {
+    const src = 'function a() { const evolu = getProjectEvolu(); }\nfunction b(evolu) { evolu.insert("n", {}); }';
+    expect(shared(src)).toEqual([]);
   });
 
   it("reads past a long argument list, which a fixed window cannot", () => {
-    const long = `projectEvolu.insert(\n  "task",\n  {\n${"    f: 1,\n".repeat(40)}  },\n  { owner: sharedOwner }\n);`;
-    expect(sharedWriteSites(long)[0]!.hasOwner).toBe(true);
+    const [s] = shared(wrap(`projectEvolu.insert(\n  "task",\n  {\n${"    f: 1,\n".repeat(40)}  },\n  { owner: sharedOwner }\n);`));
+    expect(namesOwner(s!)).toBe(true);
   });
 });
+
+/** Does a node at `before` precede `at`? Calls after the write do not guard it. */
+const precedes = (n: Node, at: Node) => n.end <= at.start;
+
+/** `assertRowExists(evolu, "task", ...)` or the older select-and-throw, before the write. */
+function guardsTask(fn: FunctionSite, write: Node): boolean {
+  const calls = callsIn(fn.node).filter((c) => precedes(c, write));
+  const literal = (n: Node) => (n?.type === "Literal" ? n.value : undefined);
+  if (calls.some((c) => calleeName(c) === "assertRowExists" && literal(c.arguments[1]) === "task")) return true;
+  const selectsTask = calls.some((c) => calleeName(c) === "selectFrom" && literal(c.arguments[0]) === "task");
+  let throwsNotFound = false;
+  walk(fn.node, (n) => {
+    if (n.type !== "ThrowStatement" || !precedes(n, write)) return;
+    const msg = n.argument?.type === "NewExpression" ? n.argument.arguments[0] : undefined;
+    if (typeof literal(msg) === "string" && /not found/i.test(literal(msg))) throwsNotFound = true;
+  });
+  return selectsTask && throwsNotFound;
+}
 
 /**
  * Every tool that writes a child of a task must check the task first (TODO-300).
@@ -114,42 +131,57 @@ describe("the detector itself", () => {
  *
  * Source-level for the same reason as the owner check above: three tools
  * behaved three different ways and all of them compiled.
+ *
+ * The writers are found, not listed: every insert in src/tools whose row
+ * carries `taskId`. A hand-kept list of eight missed three. (TODO-534)
  */
 describe("tools that write a child of a task", () => {
-  const CHILD_WRITERS = [
-    ["checklistItems.ts", "createChecklistItem"],
-    ["taskComments.ts", "createTaskComment"],
-    ["worklogs.ts", "addWorklog"],
-    ["attachments.ts", "uploadAttachment"],
-    ["shared.ts", "createSharedChecklistItem"],
-    ["shared.ts", "createSharedTaskComment"],
-    ["shared.ts", "addSharedWorklog"],
-    ["shared.ts", "uploadSharedAttachment"],
-  ] as const;
+  /** Inserts that carry taskId but take it from somewhere already checked. */
+  const NOT_CHILD_WRITERS: Record<string, string> = {
+    "tools/shared.ts:createSharedTask": "default tags of the task it has just inserted",
+    "tools/tasks.ts:applyDefaultTags": "default tags of the task createTask has just inserted",
+    "tools/sharedAccess.ts:logSharedActivity": "history row, written by a caller that has checked",
+    // OPEN, found by this test and not decided in TODO-534.
+    "tools/tags.ts:addTagToTask": "OPEN: assigns a tag to a task id it never checks",
+    "tools/shared.ts:addSharedTagToTask": "OPEN: assigns a tag to a task id it never checks",
+    "tools/mentions.ts:createMention": "OPEN: optional taskId never checked; may also name a shared task",
+  };
 
-  /** The body of one top-level `async function name(` declaration. */
-  function bodyOf(file: string, fn: string): string {
-    const source = readFileSync(join(toolsDir, file), "utf8");
-    const start = source.indexOf(`async function ${fn}(`);
-    expect(start, `${file} declares ${fn}`).toBeGreaterThan(-1);
-    const end = source.indexOf("\n}\n", start);
-    return source.slice(start, end === -1 ? undefined : end);
-  }
+  const writers = sources
+    .filter(({ file }) => file.startsWith("tools/"))
+    .flatMap(({ file, parsed }) =>
+      writeSitesIn(parsed, file)
+        .filter((s) => s.method === "insert" && hasKey(s.call.arguments[1], "taskId") && s.enclosing)
+        .map((s) => ({ key: `${file}:${s.enclosing!.name}`, site: s })),
+    );
 
-  for (const [file, fn] of CHILD_WRITERS) {
-    it(`${fn} refuses a task that is not there`, () => {
-      const body = bodyOf(file, fn);
-      // Either the shared helper, or the hand-rolled query the older tools use.
-      const guarded =
-        /assertRowExists\([^)]*"task"/.test(body) ||
-        /selectFrom\("task"\)[\s\S]{0,400}?(Task not found|not found)/.test(body);
-      expect(guarded, `${file}:${fn} writes a child without checking the task`).toBe(true);
-    });
-  }
+  it("finds them at all", () => {
+    // 15 when this was written, 9 of them checked.
+    expect(writers.length).toBeGreaterThanOrEqual(12);
+  });
 
-  it("the detector notices an unguarded body", () => {
-    const unguarded = `async function createThing(args) {\n  evolu.insert("taskComment", { taskId: args.taskId });\n}`;
-    expect(/assertRowExists\([^)]*"task"/.test(unguarded)).toBe(false);
+  it("every one refuses a task that is not there", () => {
+    const unguarded = writers
+      .filter((w) => !(w.key in NOT_CHILD_WRITERS) && !guardsTask(w.site.enclosing!, w.site.call))
+      .map((w) => `${w.key}:${w.site.line}`);
+    expect(unguarded).toEqual([]);
+  });
+
+  it("every exception still names a writer that is there", () => {
+    const live = new Set(writers.map((w) => w.key));
+    expect(Object.keys(NOT_CHILD_WRITERS).filter((k) => !live.has(k))).toEqual([]);
+  });
+
+  it("the detector notices an unguarded body, a guard after the write, and a guard in a comment", () => {
+    const check = (src: string) => {
+      const p = parse(src, "probe.ts");
+      const [s] = writeSitesIn(p, "probe.ts");
+      return guardsTask(s!.enclosing!, s!.call);
+    };
+    expect(check('async function a(e, args) {\n  e.insert("taskComment", { taskId: args.taskId });\n}')).toBe(false);
+    expect(check('async function a(e, args) {\n  e.insert("x", { taskId });\n  await assertRowExists(e, "task", args.taskId);\n}')).toBe(false);
+    expect(check('async function a(e, args) {\n  // await assertRowExists(e, "task", args.taskId);\n  e.insert("x", { taskId });\n}')).toBe(false);
+    expect(check('async function a(e, args) {\n  await assertRowExists(e, "task", args.taskId);\n  e.insert("x", { taskId });\n}')).toBe(true);
   });
 });
 
@@ -166,81 +198,72 @@ describe("tools that write a child of a task", () => {
  */
 describe("shared writes pass the permission gate", () => {
   /**
-   * Soubory se hledají, ne vyjmenovávají. (TODO-515)
-   *
-   * Seznam tu byl natvrdo, takže nový soubor se sdílenými zápisy se do
-   * kontroly nedostal, a kdo ho psal, se o tom nedozvěděl. Hledá se každý
-   * soubor nástrojů, který do sdílené instance zapisuje; prázdný výsledek
-   * je sám o sobě chyba, protože by test prošel nad čímkoliv.
+   * Files are found, not listed. (TODO-515) Any file in src with a write to
+   * the shared instance, since TODO-534 by parsing and outside tools too.
    */
-  const GATED_FILES = readdirSync(toolsDir)
-    .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
-    .filter((f) => /projectEvolu\.(insert|update)\(/.test(readFileSync(join(toolsDir, f), "utf8")));
+  const GATED = sources.filter(({ file, parsed }) => sharedWriteSitesIn(parsed, file).length > 0);
 
-  it("najde soubory se sdílenými zápisy vůbec", () => {
-    expect(GATED_FILES.length).toBeGreaterThanOrEqual(3);
+  it("finds the files with shared writes at all", () => {
+    expect(GATED.length).toBeGreaterThanOrEqual(3);
   });
 
   /**
-   * Každá funkce nejvyšší úrovně i s tělem.
-   *
-   * Nejen `async function`: zápis schovaný v šipkové funkci nebo
-   * v synchronní funkci detektoru dřív unikl, přestože oprávnění potřebuje
-   * stejně. (TODO-515)
+   * A function that is handed the owner, rather than opening it, is already
+   * behind the gate: `logSharedActivity` and the like get `sharedOwner` from a
+   * caller that resolved it. Narrow on purpose: a parameter named
+   * `sharedOwner` typed `SharedOwner`, not an owner opened inside the body.
    */
-  function functionsOf(file: string): { name: string; body: string }[] {
-    const source = readFileSync(join(toolsDir, file), "utf8");
-    const found: { name: string; body: string }[] = [];
-    const re = /^(?:export )?(?:async )?function (\w+)\(|^(?:export )?const (\w+)\s*=\s*(?:async )?\(/gm;
-    for (let m = re.exec(source); m; m = re.exec(source)) {
-      const end = source.indexOf("\n}\n", m.index);
-      found.push({ name: (m[1] ?? m[2])!, body: source.slice(m.index, end === -1 ? undefined : end) });
-    }
-    return found;
+  function receivesOwner(parsed: Parsed, fn: FunctionSite): boolean {
+    return fn.node.params.some((p: Node) => {
+      const id = p.type === "TSParameterProperty" ? p.parameter : p;
+      const type = id?.typeAnnotation;
+      return (
+        id?.type === "Identifier" &&
+        id.name === "sharedOwner" &&
+        !!type &&
+        /\bSharedOwner\b/.test(parsed.source.slice(type.start, type.end))
+      );
+    });
   }
 
-  const WRITES = /projectEvolu\.(insert|update)\(/;
+  /** The access a function asks `resolveSharedOwner` for, from code, not comments. */
+  function gateOf(fn: FunctionSite): string | undefined {
+    const gate = callsIn(fn.node).find((c) => calleeName(c) === "resolveSharedOwner" && c.arguments.length === 2);
+    const level = gate?.arguments[1];
+    return level?.type === "Literal" ? level.value : undefined;
+  }
+
   // bulkDeleteSharedTasks writes through deleteSharedTask.
-  const DELEGATES = /\bdeleteSharedTask\(\{/;
-  const GATE = /resolveSharedOwner\(args, "(read|write|admin)"\)/;
+  const delegates = (fn: FunctionSite) =>
+    callsIn(fn.node).some((c) => calleeName(c) === "deleteSharedTask" && unwrap(c.arguments[0])?.type === "ObjectExpression");
 
-  /**
-   * Funkce, která si ownera nebere, ale dostává, už za bránou je. (TODO-515)
-   *
-   * `logSharedActivity` a spol. mají `sharedOwner` v parametrech: vyřešil ho
-   * volající, který tím pádem i zkontroloval oprávnění. Samy nemají `args`,
-   * takže by `resolveSharedOwner` neměly z čeho zavolat. Výjimka je schválně
-   * úzká — platí jen pro ownera **v signatuře**, ne pro ownera otevřeného
-   * uvnitř těla.
-   */
-  const RECEIVES_OWNER = /^[^)]*\bsharedOwner\s*:\s*SharedOwner/;
-
-  const writers = GATED_FILES.flatMap((file) =>
-    functionsOf(file)
-      .filter((f) => WRITES.test(f.body) || DELEGATES.test(f.body))
-      .filter((f) => !RECEIVES_OWNER.test(f.body))
-      .map((f) => ({ file, ...f })),
-  );
+  const writers = GATED.flatMap(({ file, parsed }) => {
+    const sites = sharedWriteSitesIn(parsed, file);
+    return outermostFunctions(parsed)
+      .filter((fn) => sites.some((s) => s.call.start >= fn.start && s.call.end <= fn.end) || delegates(fn))
+      .filter((fn) => !receivesOwner(parsed, fn))
+      .map((fn) => ({ file, name: fn.name, fn }));
+  });
 
   it("finds the write functions at all", () => {
     // 39 when this was written: 32 in shared.ts, three each for notes and docs.
     expect(writers.length).toBeGreaterThanOrEqual(39);
   });
 
-  it("výjimka platí jen na ownera ze signatury, ne na cokoliv s tím slovem", () => {
-    expect(RECEIVES_OWNER.test('function f(sharedOwner: SharedOwner) {')).toBe(true);
-    // Owner otevřený uvnitř těla výjimku nedostane: taková funkce bránu
-    // obejít může, a právě proto tu ten test je.
-    expect(RECEIVES_OWNER.test('function f(args: X) {\n  const sharedOwner: SharedOwner = open();')).toBe(false);
+  it("the exception holds only for an owner in the signature", () => {
+    const fn = (src: string) => {
+      const p = parse(src, "probe.ts");
+      return receivesOwner(p, outermostFunctions(p)[0]!);
+    };
+    expect(fn("function f(sharedOwner: SharedOwner) {}")).toBe(true);
+    // An owner opened inside the body does not earn it: such a function can
+    // go round the gate, which is why this test is here.
+    expect(fn("function f(args: X) {\n  const sharedOwner: SharedOwner = open();\n}")).toBe(false);
+    expect(fn("function f(args: X /* sharedOwner: SharedOwner */) {}")).toBe(false);
   });
 
   it("every one of them asks for write or admin access", () => {
-    const ungated = writers
-      .filter((w) => {
-        const access = GATE.exec(w.body)?.[1];
-        return access !== "write" && access !== "admin";
-      })
-      .map((w) => `${w.file}:${w.name}`);
+    const ungated = writers.filter((w) => !["write", "admin"].includes(gateOf(w.fn) ?? "")).map((w) => `${w.file}:${w.name}`);
     expect(ungated).toEqual([]);
   });
 
@@ -268,18 +291,25 @@ describe("shared writes pass the permission gate", () => {
     it(`${name} requires admin`, () => {
       const w = writers.find((x) => x.name === name);
       expect(w, `${name} is a shared write`).toBeDefined();
-      expect(GATE.exec(w!.body)?.[1]).toBe("admin");
+      expect(gateOf(w!.fn)).toBe("admin");
     });
   }
 
-  it("no tool opens a shared owner without the gate", () => {
-    // withAllSharedOwners opens every joined project for the read-only
-    // analytics; it never writes, so it may derive owners itself.
-    const allowed = new Set(["shared.ts:withAllSharedOwners"]);
+  it("no function opens a shared owner without the gate", () => {
+    const allowed = new Set([
+      // The gate itself.
+      "tools/sharedAccess.ts:resolveSharedOwner",
+      // Opens every joined project for the read-only analytics; never writes.
+      "tools/shared.ts:withAllSharedOwners",
+      // Re-registers owners already opened for sync after a key rotation.
+      "evolu.ts:refreshSharedWriteKeys",
+    ]);
     const direct: string[] = [];
-    for (const file of sourceFiles.filter((f) => f !== "sharedAccess.ts")) {
-      for (const f of functionsOf(file)) {
-        if (/\bgetSharedOwner\(/.test(f.body) && !allowed.has(`${file}:${f.name}`)) direct.push(`${file}:${f.name}`);
+    for (const { file, parsed } of sources) {
+      for (const fn of outermostFunctions(parsed)) {
+        if (callsIn(fn.node).some((c) => calleeName(c) === "getSharedOwner") && !allowed.has(`${file}:${fn.name}`)) {
+          direct.push(`${file}:${fn.name}`);
+        }
       }
     }
     expect(direct).toEqual([]);
@@ -288,13 +318,30 @@ describe("shared writes pass the permission gate", () => {
   it("every shared delete checks the row exists first (S18)", () => {
     const deletes = writers.filter((w) => /^deleteShared/.test(w.name));
     expect(deletes.length).toBeGreaterThanOrEqual(11);
-    const unchecked = deletes.filter((w) => !/assertRowExists\(/.test(w.body)).map((w) => `${w.file}:${w.name}`);
+    const unchecked = deletes
+      .filter((w) => !callsIn(w.fn.node).some((c) => calleeName(c) === "assertRowExists"))
+      .map((w) => `${w.file}:${w.name}`);
     expect(unchecked).toEqual([]);
   });
 
-  it("the detector notices a write that skips the gate", () => {
-    const bad = `async function sneaky(args) {\n  const o = getSharedOwner(args.sharedOwnerId, args.ownerSecret);\n  projectEvolu.update("task", {}, { owner: o });\n}`;
-    expect(WRITES.test(bad)).toBe(true);
-    expect(GATE.test(bad)).toBe(false);
+  it("the detector notices a write that skips the gate, also in an arrow function", () => {
+    const p = parse(
+      [
+        "const sneaky = async (args) => {",
+        "  const pe = getProjectEvolu();",
+        "  const o = getSharedOwner(args.sharedOwnerId, args.ownerSecret);",
+        '  pe.update("task", {}, { owner: o });',
+        "};",
+        "async function gated(args) {",
+        '  const sharedOwner = await resolveSharedOwner(args, "write");',
+        "}",
+      ].join("\n"),
+      "probe.ts",
+    );
+    const [sneaky, gated] = outermostFunctions(p);
+    expect(sneaky!.name).toBe("sneaky");
+    expect(sharedWriteSitesIn(p, "probe.ts")).toHaveLength(1);
+    expect(gateOf(sneaky!)).toBeUndefined();
+    expect(gateOf(gated!)).toBe("write");
   });
 });

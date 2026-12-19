@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync } from "fs";
-import { join, dirname } from "path";
-import { fileURLToPath } from "url";
+import { parse, readSrc, walk, callsIn, calleeName, functionNamed, textWithoutComments, type Node, type Parsed, type FunctionSite } from "../testing/guardSource.js";
+import { writeSitesIn, outermostFunctions } from "../testing/writeSites.js";
 import { tierFeatureRefusal, getTierLimits } from "./pure.js";
 
 /**
@@ -12,8 +11,6 @@ import { tierFeatureRefusal, getTierLimits } from "./pure.js";
  * něco založil, ohlásil úspěch, a v aplikaci to nikdo nenašel ani nesmazal.
  * Platí poučka z appky: tarifní funkce se musí vypnout, ne jen schovat.
  */
-
-const toolsDir = dirname(fileURLToPath(import.meta.url));
 
 describe("tierFeatureRefusal", () => {
   it("free tarif nedostane štítky, šablony ani opakování", () => {
@@ -55,6 +52,36 @@ describe("tierFeatureRefusal", () => {
   });
 });
 
+/**
+ * `await assertTierFeature("<feature>");` as a statement of the function, in
+ * code and before its first write. Parsed since TODO-534: a body cut at
+ * "\n}\n" ran an arrow function into the next one, and `toContain` was
+ * satisfied by a comment.
+ */
+function tierGates(parsed: Parsed, fn: FunctionSite, feature: string): Node[] {
+  const firstWrite = Math.min(
+    ...writeSitesIn(parsed, "x.ts")
+      .filter((w) => w.call.start >= fn.start && w.call.end <= fn.end)
+      .map((w) => w.call.start),
+  );
+  const out: Node[] = [];
+  walk(fn.node, (n) => {
+    const call = n.type === "ExpressionStatement" && n.expression?.type === "AwaitExpression" ? n.expression.argument : undefined;
+    if (
+      call?.type === "CallExpression" &&
+      calleeName(call) === "assertTierFeature" &&
+      call.arguments[0]?.type === "Literal" &&
+      call.arguments[0].value === feature &&
+      n.end <= firstWrite
+    ) {
+      out.push(n);
+    }
+  });
+  return out;
+}
+
+const parsedTool = (file: string) => parse(readSrc(`tools/${file}`), file);
+
 describe("nástroje placených funkcí se ptají na tarif", () => {
   const GATED = [
     ["tags.ts", "createTag", "hasTags"],
@@ -66,47 +93,46 @@ describe("nástroje placených funkcí se ptají na tarif", () => {
 
   for (const [file, fn, feature] of GATED) {
     it(`${fn} žádá ${feature}`, () => {
-      const source = readFileSync(join(toolsDir, file), "utf8");
-      const start = source.indexOf(`async function ${fn}(`);
-      expect(start, `${fn} v ${file} nenalezena`).toBeGreaterThan(-1);
-      const body = source.slice(start, source.indexOf("\n}\n", start));
-      expect(body).toContain(`assertTierFeature("${feature}")`);
+      const parsed = parsedTool(file);
+      expect(tierGates(parsed, functionNamed(parsed, fn), feature)).not.toHaveLength(0);
     });
   }
 
   it("zakládání opakovaného úkolu se ptá taky", () => {
-    const source = readFileSync(join(toolsDir, "tasks.ts"), "utf8");
-    const start = source.indexOf("async function createTask(");
-    const body = source.slice(start, source.indexOf("\n}\n", start));
-    expect(body).toContain('assertTierFeature("hasRecurringTasks")');
-    // A jen tehdy, když o opakování vážně jde: obyčejný úkol se na relay ptát nemá.
-    expect(body).toContain('args.recurrenceType !== "none"');
+    const parsed = parsedTool("tasks.ts");
+    const [gate] = tierGates(parsed, functionNamed(parsed, "createTask"), "hasRecurringTasks");
+    expect(gate, "createTask žádá hasRecurringTasks").toBeDefined();
+    // A jen tehdy, když o opakování vážně jde: obyčejný úkol se na relay ptát
+    // nemá. Brána musí ležet v tom `if`, ne jen vedle něj. (TODO-534)
+    let guarded = false;
+    walk(parsed.program, (n) => {
+      if (n.type !== "IfStatement" || !(n.consequent.start <= gate!.start && gate!.end <= n.consequent.end)) return;
+      if (textWithoutComments(parsed, n.test.start, n.test.end).includes('args.recurrenceType !== "none"')) guarded = true;
+    });
+    expect(guarded).toBe(true);
   });
 
   it("sdílené uploady příloh kontrolují tarif účtu", () => {
-    const shared = readFileSync(join(toolsDir, "shared.ts"), "utf8");
-    // Obě cesty: příloha úkolu i příloha poznámky.
-    expect(shared.match(/readAccountTier\(\)/g)?.length).toBeGreaterThanOrEqual(2);
-    expect(shared).toContain("tierAttachmentRefusal");
+    // Obě cesty: příloha úkolu i příloha poznámky. Volání v kódu, ne slovo
+    // v komentáři, a každé ve funkci, která si tarif i sama přečte. (TODO-534)
+    const parsed = parsedTool("shared.ts");
+    const gated = outermostFunctions(parsed).filter((fn) => {
+      const names = callsIn(fn.node).map(calleeName);
+      return names.includes("tierAttachmentRefusal") && names.includes("readAccountTier");
+    });
+    expect(gated.map((fn) => fn.name)).toHaveLength(2);
+    const refusals = callsIn(parsed.program).filter((c) => calleeName(c) === "tierAttachmentRefusal");
+    expect(refusals.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("detektor by poznal chybějící bránu", () => {
-    const sample = "async function createThing(evolu) {\n  return 1;\n}\n";
-    expect(sample.includes('assertTierFeature("hasTags")')).toBe(false);
-  });
-});
-
-describe("žádný nástroj placené funkce bránu neobchází", () => {
-  it("každý soubor, co volá assertTierFeature, ho má i naimportovaný", () => {
-    const offenders: string[] = [];
-    for (const file of readdirSync(toolsDir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))) {
-      const source = readFileSync(join(toolsDir, file), "utf8");
-      if (!source.includes("assertTierFeature(")) continue;
-      if (file === "tierWarning.ts") continue;
-      if (!/import \{[^}]*assertTierFeature[^}]*\} from "\.\/tierWarning\.js"/.test(source)) {
-        offenders.push(file);
-      }
-    }
-    expect(offenders).toEqual([]);
+  it("detektor by poznal chybějící bránu, bránu v komentáři i bránu až po zápisu", () => {
+    const gates = (src: string) => {
+      const p = parse(src, "probe.ts");
+      return tierGates(p, outermostFunctions(p)[0]!, "hasTags").length;
+    };
+    expect(gates("const createThing = async (evolu) => {\n  return 1;\n};\nasync function next() {\n  await assertTierFeature(\"hasTags\");\n}")).toBe(0);
+    expect(gates('async function createThing() {\n  // await assertTierFeature("hasTags");\n}')).toBe(0);
+    expect(gates('async function createThing(e) {\n  e.insert("tag", {});\n  await assertTierFeature("hasTags");\n}')).toBe(0);
+    expect(gates('async function createThing(e) {\n  await assertTierFeature("hasTags");\n  e.insert("tag", {});\n}')).toBe(1);
   });
 });
