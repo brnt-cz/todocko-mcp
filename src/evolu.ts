@@ -1680,7 +1680,7 @@ export function useSharedOwner(sharedOwner: SharedOwner): void {
   const transports = RELAY_SERVERS.map((url) =>
     createOwnerWebSocketTransport({ url, ownerId: sharedOwner.id }),
   ) as unknown as readonly [OwnerWebSocketTransport, ...OwnerWebSocketTransport[]];
-  unuseByOwnerId.set(ownerId, evolu.useOwner(sharedOwner, transports));
+  unuseByOwnerId.set(ownerId, evolu.useOwner(sharedOwner, { transports }));
 }
 
 /**

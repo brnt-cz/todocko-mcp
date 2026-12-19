@@ -160,6 +160,12 @@ describe("publishShard", () => {
       members: [A1],
     });
     expect(useOwner).toHaveBeenCalledTimes(1);
+    // Since Evolu 8.30 the transports sit in an options object. A bare array
+    // throws at runtime, and the shard never syncs. (TODO-538)
+    expect(useOwner).toHaveBeenCalledWith(
+      expect.objectContaining({ id: A1 }),
+      { transports: [{ type: "WebSocket", url: "wss://relay" }] },
+    );
     expect(unuse).toHaveBeenCalledTimes(1);
   });
 

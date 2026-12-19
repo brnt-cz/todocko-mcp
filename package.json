@@ -39,8 +39,8 @@
   "author": "brnt.cz",
   "license": "MIT",
   "dependencies": {
-    "@evolu/common": "^8.28.0",
-    "@evolu/nodejs": "^4.6.0",
+    "@evolu/common": "^8.30.0",
+    "@evolu/nodejs": "^4.6.1",
     "@modelcontextprotocol/sdk": "^1.0.0",
     "commander": "^12.1.0",
     "mime-types": "^2.1.35"

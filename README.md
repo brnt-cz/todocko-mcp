@@ -927,7 +927,7 @@ MCP (Model Context Protocol) server pro práci s daty [Todocko](https://app.todo
 
 ## Evolu v8 (TODO-88)
 
-MCP běží na `@evolu/common` 8.28.0 a `@evolu/nodejs` 4.6.0. Upgrade z 8.22
+MCP běží na `@evolu/common` 8.30.0 a `@evolu/nodejs` 4.6.1. Upgrade z 8.22
 (TODO-431) nevyžadoval změnu kódu; sync přes relay ověřen v obou směrech
 proti verzi 8.22.
 
@@ -967,6 +967,14 @@ Upgrade na 8.28 (TODO-476) přinesl dvě lámavé změny a obě se nás týkají
   hotového workera. Evolu ji volá nejvýš jednou, až odpoví kontrola trvalého
   úložiště. Ta naše odpovídá hned, takže worker startuje ve stejnou chvíli jako
   dřív; změnilo se jen to, kdo o tom rozhoduje.
+
+Upgrade na 8.30 (TODO-538): `useOwner` bere transporty v objektu
+`{ transports }`, holé pole za běhu vyhodí. Volání v `attachmentShards.ts` šlo
+přes `as any`, takže to `tsc` nechytal; přetypování je pryč. Migrace Evolu 7
+z 8.29 se MCP netýká, `@evolu/nodejs` nedodává `evolu7DatabaseExists`.
+`npm install` s 4.6.1 hlásí konflikt volitelných peer závislostí (oxlint), lock
+se proto aktualizoval s `--legacy-peer-deps`; `npm ci` i `npm install` nad ním
+pak projdou.
 
 `npm run probe` je runtime sonda (`probe/evolu-runtime.mjs`). `tsc` dbWorkera ani
 stored workera nikdy nespustí, a právě tam upgrade Evolu dopadá, takže zelený
