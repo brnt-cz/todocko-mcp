@@ -169,8 +169,13 @@ describe("assertRequiredArgs (TODO-292)", () => {
 });
 
 describe("assertRowExists (TODO-292)", () => {
-  /** Records the query the guard built, and answers with the given rows. */
-  function fakeEvolu(rows: unknown[]) {
+  /**
+   * Records the query the guard built, and answers with the given rows that
+   * pass its `where` clauses. Filtering matters: a fake that returns every row
+   * whatever the query says cannot tell a guard that skips trashed rows from
+   * one that does not. (TODO-534)
+   */
+  function fakeEvolu(rows: Record<string, unknown>[]) {
     const built: { table?: string; wheres: [string, string, unknown][] } = { wheres: [] };
     const db = {
       selectFrom(table: string) {
@@ -192,7 +197,15 @@ describe("assertRowExists (TODO-292)", () => {
       built,
       evolu: {
         createQuery: (build: (d: unknown) => unknown) => build(db),
-        loadQuery: async () => rows,
+        loadQuery: async () =>
+          rows.filter((row) =>
+            built.wheres.every(([column, op, value]) => {
+              const cell = row[column] ?? null;
+              if (op === "=") return cell === value;
+              if (op === "is not") return cell !== value;
+              throw new Error(`fakeEvolu does not know the operator ${op}`);
+            }),
+          ),
       },
     };
   }
@@ -216,13 +229,39 @@ describe("assertRowExists (TODO-292)", () => {
   });
 
   it("scopes by owner for shared data, where one instance holds every project", async () => {
-    const { built, evolu } = fakeEvolu([{ id: "t1" }]);
+    const { built, evolu } = fakeEvolu([{ id: "t1", ownerId: "owner-9" }]);
     await assertRowExists(evolu, "task", "t1", "Task", "owner-9");
     expect(built.table).toBe("task");
     expect(built.wheres).toEqual([
       ["id", "=", "t1"],
       ["ownerId", "=", "owner-9"],
     ]);
+  });
+
+  it("refuses a row in another owner's project (TODO-534)", async () => {
+    const { evolu } = fakeEvolu([{ id: "t1", ownerId: "owner-1" }]);
+    await expect(assertRowExists(evolu, "task", "t1", "Task", "owner-9")).rejects.toThrow("Task not found: t1");
+  });
+
+  it("with excludeDeleted, refuses a row in the trash and accepts a live one (TODO-534)", async () => {
+    // Attaching a comment to a task in the bin is the same mistake as
+    // attaching one to a task that never existed. (TODO-300)
+    const trashed = fakeEvolu([{ id: "t1", isDeleted: 1 }]);
+    await expect(assertRowExists(trashed.evolu, "task", "t1", "Task", undefined, true)).rejects.toThrow(
+      "Task not found: t1",
+    );
+    // The same row without the flag is still found, which is what restoring
+    // from the trash relies on.
+    const restoring = fakeEvolu([{ id: "t1", isDeleted: 1 }]);
+    await expect(assertRowExists(restoring.evolu, "task", "t1", "Task")).resolves.toBeUndefined();
+
+    const live = fakeEvolu([{ id: "t1", isDeleted: null }]);
+    await expect(assertRowExists(live.evolu, "task", "t1", "Task", undefined, true)).resolves.toBeUndefined();
+  });
+
+  it("with excludeDeleted, still scopes by owner (TODO-534)", async () => {
+    const { evolu } = fakeEvolu([{ id: "t1", ownerId: "owner-1", isDeleted: null }]);
+    await expect(assertRowExists(evolu, "task", "t1", "Task", "owner-9", true)).rejects.toThrow("Task not found: t1");
   });
 });
 
