@@ -176,6 +176,42 @@ export function withResolvedDetail(line: StatusLine, label: string): StatusLine 
   return { ...line, detail: trimmed.slice(0, MAX_DETAIL_LENGTH) };
 }
 
+/**
+ * Kolik znaků unese záměr. (TODO-535)
+ *
+ * Kratší než detail: záměr se ukazuje v pilulce jako první věc a dlouhá věta
+ * se do ní stejně nevejde, jen vytlačí to, co za ní následuje.
+ */
+export const MAX_INTENT_LENGTH = 80;
+
+/**
+ * Záměr očištěný na to, co se dá ukázat, nebo `null`.
+ *
+ * Nové řádky a tabulátory jdou pryč: pilulka je jeden řádek a znak navíc by
+ * z ní udělal zalomený pruh přes půl obrazovky.
+ */
+export function normalizeIntent(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(/\s+/g, " ").trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, MAX_INTENT_LENGTH);
+}
+
+/**
+ * Řádka se záměrem místo mechanického slovesa. (TODO-535)
+ *
+ * Pilulka v aplikaci skládá text jako `verb + detail`, takže záměr se dává
+ * do slovesa a mechanický popis zůstává jako detail: z „volá update_task
+ * TODO-512" se stane „přepisuju čtení audit logu TODO-512". Je pořád vidět,
+ * že se něco děje, ale napřed stojí to, co to znamená.
+ *
+ * Bez záměru se nemění nic. Aplikace o žádné nové pole neví a vědět nemusí.
+ */
+export function applyIntent(line: StatusLine, intent: string | null): StatusLine {
+  if (!intent) return line;
+  return { ...line, verb: intent, detail: line.detail ?? null };
+}
+
 export interface StatusLine {
   /** Název nástroje, tak jak přišel. */
   tool: string;
