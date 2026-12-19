@@ -320,6 +320,10 @@ async function listTaskTags(evolu: EvoluInstance, args: { taskId: string }) {
 }
 
 async function addTagToTask(evolu: EvoluInstance, args: { taskId: string; tagId: string }) {
+  // A tag on a task id that does not exist, or sits in the trash, is a row
+  // nothing ever shows. Same check as the other task children. (TODO-534)
+  await assertRowExists(evolu, "task", args.taskId, "Task", undefined, true);
+
   // Check if already linked
   const existingQuery = evolu.createQuery((db: any) =>
     db

@@ -223,12 +223,14 @@ async function uploadAttachment(
   // Musí to být stejně jako v aplikaci, jinak by se obě poloviny rozešly.
   const contentShard = attachmentShardPath(attachmentId as string);
   const shardOwner = shardOwnerOf(contentShard);
+  // A refused chunk loses the content while the header says it is there,
+  // so every chunk reports to the same waiter. (TODO-534)
   chunks.forEach((bytes, index) => {
-    evolu.insert("attachmentChunk", {
+    assertMutation("uploadAttachment", evolu.insert("attachmentChunk", {
       attachmentId,
       index: Int.orThrow(index),
       bytes,
-    }, { owner: shardOwner } as any);
+    }, { owner: shardOwner, onSuccess: waiter.onSuccess, onError: waiter.onError } as any));
   });
   assertMutation("uploadAttachment", evolu.update("attachment", {
     id: attachmentId,
@@ -334,12 +336,13 @@ async function deleteAttachment(
     isDeleted: SQLITE_TRUE,
   } as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
 
+  // A refused chunk tombstone leaves the content in the data. (TODO-534)
   for (const chunk of chunkRows) {
-    evolu.update("attachmentChunk", {
+    assertMutation("deleteAttachment", evolu.update("attachmentChunk", {
       id: chunk.id,
       bytes: new Uint8Array(0),
       isDeleted: SQLITE_TRUE,
-    } as any);
+    } as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
   }
 
   await waiter.waitForSync();
