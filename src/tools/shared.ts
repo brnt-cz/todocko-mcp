@@ -1746,7 +1746,12 @@ async function createSharedTask(
       );
 
       // Touch with an update so Evolu sets updatedAt (only set on update, not insert).
-      projectEvolu.update("task", { id: result.id, status: args.status || "todo" } as any, { owner: sharedOwner });
+      // Checked like the insert: a refused touch used to be swallowed. (TODO-534)
+      assertMutation("createSharedTask", projectEvolu.update(
+        "task",
+        { id: result.id, status: args.status || "todo" } as any,
+        { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
+      ));
 
       // The project's default tags, same as the app pre-ticks them in its form and
       // as td_create_task applies them for own projects (TODO-239). Non-fatal: the
@@ -1830,6 +1835,10 @@ async function deleteSharedTask(
     await assertRowExists(projectEvolu, "task", args.id, "Task", sharedOwner.id as string, true);
     const task = await loadOwnedRow(projectEvolu, "task", args.id, sharedOwner.id as string, ["title", "name"]);
 
+    // One waiter for the cascade and the task: a refused child write is
+    // reported, not swallowed while the tool answers success. (TODO-534)
+    const waiter = createMutationWaiter();
+
     // Cascade: soft-delete the task's checklist items (matches the app).
     const ciQuery = projectEvolu.createQuery((db: any) =>
       db
@@ -1842,7 +1851,11 @@ async function deleteSharedTask(
       (c) => (c.ownerId as string) === (sharedOwner.id as string)
     );
     for (const it of items) {
-      projectEvolu.update("checklistItem", { id: it.id, isDeleted: SQLITE_TRUE } as any, { owner: sharedOwner });
+      assertMutation("deleteSharedTask", projectEvolu.update(
+        "checklistItem",
+        { id: it.id, isDeleted: SQLITE_TRUE } as any,
+        { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
+      ));
     }
 
     // Cascade: soft-delete the task's comments (matches the app).
@@ -1857,10 +1870,13 @@ async function deleteSharedTask(
       (c) => (c.ownerId as string) === (sharedOwner.id as string)
     );
     for (const c of comments) {
-      projectEvolu.update("taskComment", { id: c.id, isDeleted: SQLITE_TRUE } as any, { owner: sharedOwner });
+      assertMutation("deleteSharedTask", projectEvolu.update(
+        "taskComment",
+        { id: c.id, isDeleted: SQLITE_TRUE } as any,
+        { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
+      ));
     }
 
-    const waiter = createMutationWaiter();
     assertMutation("deleteSharedTask", projectEvolu.update(
       "task",
       { id: args.id as TaskId, isDeleted: SQLITE_TRUE, deletedAt: new Date().toISOString() } as any,

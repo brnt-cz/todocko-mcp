@@ -1085,7 +1085,7 @@ async function updateTask(
   settleCompletedAt();
 
   const waiter = createMutationWaiter();
-  const updateResult = evolu.update("task", updates as any, { onSuccess: waiter.onSuccess, onError: waiter.onError });
+  assertMutation("updateTask", evolu.update("task", updates as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
 
   logTaskUpdate(evolu, args.id, oldTask, updates);
 
