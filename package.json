@@ -48,6 +48,7 @@
   "devDependencies": {
     "@types/mime-types": "^2.1.4",
     "@types/node": "^24.0.0",
+    "rolldown": "^1.2.6",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
   },
