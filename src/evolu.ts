@@ -439,6 +439,8 @@ export const Schema = {
     // (app TODO-542). Written by the app's owner reconcile; declared here so
     // the app's writes apply instead of landing in quarantine.
     writeKeySentTo: nullOr(String),
+    // Sealed join request the app keeps until the relay takes it (TODO-542).
+    pendingJoinRequest: nullOr(String),
     // Icon of the shared project, kept the same way as its name and colour:
     // a copy of what the shared instance holds, so a project list does not
     // have to reach into the other instance for a picture. (app TODO-477)
