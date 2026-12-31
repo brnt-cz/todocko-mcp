@@ -41,7 +41,7 @@
   "dependencies": {
     "@evolu/common": "^8.30.0",
     "@evolu/nodejs": "^4.6.1",
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "commander": "^12.1.0",
     "mime-types": "^2.1.35"
   },
@@ -51,6 +51,9 @@
     "rolldown": "^1.2.6",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
+  },
+  "overrides": {
+    "ws": "^8.23.4"
   },
   "engines": {
     "node": ">=24.20.0"
