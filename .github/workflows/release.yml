@@ -7,12 +7,21 @@ permissions:
   # Pro npm provenance: podepíše balíček tímhle během, takže na npm je vidět,
   # z jakého commitu a workflow vznikl. Repo je veřejné, tak to jde.
   id-token: write
+
+# One run per tag, and never cancelled: half a release is worse than two runs
+# in a row. (TODO-562)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+# Actions are pinned to a commit, because a tag can be moved to other code, and
+# this job may publish. The comment says which version it is. (TODO-562)
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '24'
           # Trusted publishing si .npmrc nevyžaduje, ale registry-url ho
@@ -32,7 +41,9 @@ jobs:
           npm install -g npm@11.21.0
           npm --version
 
-      - run: npm install && npm run build
+      # `npm ci` installs exactly what the lockfile says and CI has tested;
+      # `npm install` may resolve something newer for the release. (TODO-562)
+      - run: npm ci && npm run build
 
       # Publikace je prakticky nevratná: odvolat verzi jde jen do 72 hodin
       # a číslo se už nikdy nedá použít znovu. Proto se testy pouští tady,
@@ -68,6 +79,6 @@ jobs:
       - name: Stage the release on npm
         run: npm stage publish --provenance --access public
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           generate_release_notes: true
