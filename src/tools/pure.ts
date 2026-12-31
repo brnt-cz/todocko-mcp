@@ -12,7 +12,7 @@ import { maxMutationSize } from "@evolu/common";
  */
 import { resolve, join, sep, dirname } from "path";
 import { homedir } from "os";
-import { existsSync, realpathSync, statSync } from "fs";
+import { existsSync, readlinkSync, realpathSync, statSync } from "fs";
 
 function isDirectory(path: string): boolean {
   try {
@@ -34,11 +34,21 @@ function isDirectory(path: string): boolean {
  * there yet - so this resolves the deepest existing ancestor and re-appends the
  * rest. That is enough: a symlink can only redirect through a component that
  * exists.
+ *
+ * A link whose target is not there yet counts as existing: writing to it
+ * creates that target, wherever it is. `existsSync` follows the link and says
+ * no, so such a link used to pass as a plain missing file. (TODO-564)
  */
-function realPathOfExistingPart(target: string): string {
+function realPathOfExistingPart(target: string, hops = 0): string {
   let existing = target;
   const missing: string[] = [];
   while (!existsSync(existing)) {
+    const link = readLinkOrNull(existing);
+    if (link !== null) {
+      if (hops >= 40) throw new Error(`Too many symbolic links: ${target}`);
+      const from = realPathOfExistingPart(dirname(existing), hops + 1);
+      return realPathOfExistingPart(resolve(from, link, ...missing), hops + 1);
+    }
     const parent = dirname(existing);
     // Root reached without finding anything that exists: nothing to resolve.
     if (parent === existing) return target;
@@ -51,6 +61,14 @@ function realPathOfExistingPart(target: string): string {
     // A path that cannot be resolved (permissions, a race) is judged lexically
     // rather than let through unchecked.
     return target;
+  }
+}
+
+function readLinkOrNull(path: string): string | null {
+  try {
+    return readlinkSync(path);
+  } catch {
+    return null;
   }
 }
 
@@ -1142,6 +1160,50 @@ export function recurrenceDayValue(value: unknown): number | null {
   }
   return day;
 }
+
+/** Time on a task is a whole number of minutes, at least one, as in the CLI. (TODO-564) */
+export function assertWorklogDuration(minutes: unknown): void {
+  if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes <= 0) {
+    throw new Error(`durationMinutes must be a whole number of minutes above zero, got ${JSON.stringify(minutes)}`);
+  }
+}
+
+/**
+ * Refuse a parent that is not there, is the task itself or is below it. (TODO-564)
+ *
+ * The app offers only sensible parents, so nothing downstream expects a loop:
+ * every task in one disappears from the list, none of them being on top.
+ */
+export async function assertValidParent(
+  evolu: QueryableEvolu,
+  parentTaskId: string,
+  taskId?: string,
+  ownerId?: string,
+): Promise<void> {
+  await assertRowExists(evolu, "task", parentTaskId, "Parent task", ownerId, true);
+  if (!taskId) return;
+  const seen = new Set<string>();
+  let current: string | null = parentTaskId;
+  while (current && !seen.has(current)) {
+    if (current === taskId) {
+      throw new Error(
+        parentTaskId === taskId
+          ? "A task cannot be its own parent"
+          : `Task ${parentTaskId} is a subtask of ${taskId}, so it cannot be its parent`,
+      );
+    }
+    seen.add(current);
+    const id: string = current;
+    const query = evolu.createQuery((db: any) => {
+      const q = db.selectFrom("task").select(["parentTaskId"]).where("id", "=", id);
+      return (ownerId ? q.where("ownerId", "=", ownerId) : q).limit(1);
+    });
+    current = ((await safeLoadQuery(evolu, query))[0] as { parentTaskId?: string | null } | undefined)?.parentTaskId ?? null;
+  }
+}
+
+/** How long one request to the relay may take. `fetch` alone waits for minutes. (TODO-564) */
+export const RELAY_REQUEST_TIMEOUT_MS = 10_000;
 
 /**
  * Run `fn` with no other call for the same key in flight. (TODO-434)

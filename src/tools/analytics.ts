@@ -1,3 +1,4 @@
+import { localDay } from "../utils/localDay.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { SQLITE_TRUE, type EvoluInstance } from "../evolu.js";
 import { queryRows } from "./pure.js";
@@ -201,7 +202,7 @@ export async function handleAnalyticsTool(
 // --- Helper functions ---
 
 function getToday(): string {
-  return new Date().toISOString().split("T")[0]!;
+  return localDay();
 }
 
 function getWeekBounds(): { start: string; end: string } {
@@ -213,8 +214,8 @@ function getWeekBounds(): { start: string; end: string } {
   const sunday = new Date(monday);
   sunday.setDate(monday.getDate() + 6);
   return {
-    start: monday.toISOString().split("T")[0]!,
-    end: sunday.toISOString().split("T")[0]!,
+    start: localDay(monday),
+    end: localDay(sunday),
   };
 }
 

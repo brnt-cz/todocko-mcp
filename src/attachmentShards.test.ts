@@ -50,7 +50,7 @@ vi.mock("./utils/ownerSignature.js", () => ({
   signOwnerRequest: async () => ({ "X-Owner-Id": "account" }),
 }));
 
-vi.mock("./tools/pure.js", () => ({ relayHttpBase: () => "https://relay.example" }));
+vi.mock("./tools/pure.js", () => ({ RELAY_REQUEST_TIMEOUT_MS: 10_000, relayHttpBase: () => "https://relay.example" }));
 
 import {
   attachmentShardPath,

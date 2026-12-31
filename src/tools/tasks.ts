@@ -5,7 +5,7 @@ import { NonEmptyTrimmedString100, NonEmptyTrimmedString1000, Int } from "@evolu
 import { SQLITE_TRUE, type TaskId, type TagId, type ProjectId, type UserId, type DeploymentStageId, type EvoluInstance, getSyncHealth, getAppOwnerId } from "../evolu.js";
 import { onMarkedDone, applyDoneOutcome } from "../utils/recurrenceTransition.js";
 import { createMutationWaiter, assertMutation, waitForSync, safeLoadQuery, withTaskCodeLock, nextTaskCode, assertTaskCodeForProject, assertMaxLength, RichTextString, MAX_RICH_TEXT_LENGTH, topPositionForNewTask, defaultTagIdsForProject, assertRowExists, assertNotSharedProject } from "./helpers.js";
-import { effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance } from "./pure.js";
+import { effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance, assertValidParent } from "./pure.js";
 import { freeTierNote } from "./tierWarning.js";
 import { logTaskCreate, logTaskDelete, logTaskUpdate, TRACKED_TASK_FIELDS } from "../utils/activityLog.js";
 import { assertCopyCanNumberTasks } from "../utils/syncFreshness.js";
@@ -745,6 +745,8 @@ async function createTask(
   // Opakování je placená funkce; úkol bez ní vznikne, jen se nebude opakovat,
   // a agent se to musí dozvědět teď, ne až uživatel čeká na další kolo.
   // (TODO-524)
+  if (args.assigneeId && !args.copyOf) await assertRowExists(evolu, "user", args.assigneeId, "Assignee", undefined, true);
+  if (args.parentTaskId) await assertValidParent(evolu, args.parentTaskId);
   // A copy made by td_move_task is not a new use of the feature.
   if (args.recurrenceType && args.recurrenceType !== "none" && !args.copyOf) {
     await assertTierFeature("hasRecurringTasks");
@@ -959,6 +961,8 @@ async function updateTask(
 
   // An id nobody has is not an error for Evolu, it is an insert. (TODO-292)
   await assertRowExists(evolu, "task", args.id, "Task");
+  if (args.assigneeId) await assertRowExists(evolu, "user", args.assigneeId, "Assignee", undefined, true);
+  if (args.parentTaskId) await assertValidParent(evolu, args.parentTaskId, args.id);
 
   // Validate field lengths up-front for clear errors (Evolu caps these).
   assertMaxLength(args.name, 100, "name");
@@ -1268,6 +1272,8 @@ async function bulkUpdateTasks(
   if (!args.taskIds || args.taskIds.length === 0) {
     throw new Error("taskIds array is required and must not be empty");
   }
+
+  if (args.assigneeId) await assertRowExists(evolu, "user", args.assigneeId, "Assignee", undefined, true);
 
   let successCount = 0;
   let skippedCount = 0;

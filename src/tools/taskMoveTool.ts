@@ -573,7 +573,7 @@ async function copyRelated(
     // the name of whoever moves the task.
     losses.droppedAuthors += children.authored;
     for (const worklog of children.worklogs) {
-      await callTool(evolu, target, { personal: [handleWorklogTool, "td_add_worklog"], shared: "td_add_shared_worklog" }, { taskId, ...worklog, userId: null });
+      await callTool(evolu, target, { personal: [handleWorklogTool, "td_add_worklog"], shared: "td_add_shared_worklog" }, { taskId, ...worklog, userId: null, copied: true });
       moved.movedWorklogs++;
     }
     for (const comment of children.comments) {

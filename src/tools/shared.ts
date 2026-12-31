@@ -1,3 +1,4 @@
+import { localDay } from "../utils/localDay.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { joinChunks, splitIntoChunks } from "./attachmentChunks.js";
 import { onMarkedDone, applyDoneOutcome } from "../utils/recurrenceTransition.js";
@@ -31,7 +32,7 @@ import {
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { basename, dirname } from "path";
 import { lookup } from "mime-types";
-import { safeLoadQuery, effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance, type SharedProjectRefLite } from "./pure.js";
+import { safeLoadQuery, effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance, type SharedProjectRefLite, assertValidParent, assertWorklogDuration } from "./pure.js";
 import { resolveSharedOwner, loadSharedProjectRef, logSharedActivity, logSharedTaskChanges, logSharedProjectChanges, OWNER_SECRET_DESCRIPTION } from "./sharedAccess.js";
 import { loadOwnerSideRecords, recordMemberGrant } from "./ownerGrants.js";
 import { resolveVerifiedPermission, effectivePermission } from "../memberVerification.js";
@@ -1518,6 +1519,8 @@ async function updateSharedTask(
     // instance, and an unknown id would be an insert, not an error. (TODO-292)
     await assertRowExists(projectEvolu, "task", args.id, "Task", sharedOwner.id as string);
     await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (args.assigneeId) await assertAssignable(projectEvolu, sharedOwner.id as string, args.assigneeId);
+    if (args.parentTaskId) await assertValidParent(projectEvolu, args.parentTaskId, args.id, sharedOwner.id as string);
 
     // Clear, actionable errors before the opaque Evolu orThrow (TODO-181)
     assertMaxLength(args.description, MAX_RICH_TEXT_LENGTH, "description");
@@ -1719,6 +1722,9 @@ async function createSharedTask(
     // calls arriving together would otherwise read the same highest code and
     // both hand out the next one. Released once the insert is applied
     // locally, so the next caller's read sees it. (TODO-434)
+    if (args.assigneeId && !args.copyOf) await assertAssignable(projectEvolu, sharedOwner.id as string, args.assigneeId);
+    if (args.parentTaskId) await assertValidParent(projectEvolu, args.parentTaskId, undefined, sharedOwner.id as string);
+
     const created = await withTaskCodeLock(`shared:${sharedOwner.id as string}:${project.id as string}`, async () => {
       // Existing tasks of THIS owner (for code numbering + max position).
       // Exclude soft-deleted tasks so the code counter matches the app and does
@@ -1963,8 +1969,11 @@ async function addSharedWorklog(
     description?: string;
     loggedAt?: string;
     userId?: string | null;
+    /** From td_move_task: the row is a copy, kept as it was. */
+    copied?: boolean;
   }
 ) {
+  if (!args.copied) assertWorklogDuration(args.durationMinutes);
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
@@ -1991,7 +2000,7 @@ async function addSharedWorklog(
         userId: (args.userId === undefined ? getAppOwnerId() : args.userId) as UserId | null,
         durationMinutes: Int.orThrow(args.durationMinutes),
         description: args.description ? NonEmptyTrimmedString1000.orThrow(args.description) : null,
-        loggedAt: args.loggedAt || new Date().toISOString().split("T")[0],
+        loggedAt: args.loggedAt || localDay(),
       },
       { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
     );
@@ -2913,8 +2922,7 @@ async function listSharedMembers(
     // The owner is a member of their own project even with no `projectMember`
     // row: those appear only once somebody else joins. A project shared by one
     // person therefore answered `count: 0`, and an agent asking who it may
-    // assign a task to either dropped the assignment or invented an id, which
-    // `assigneeId` does not validate against anything. The app closed the same
+    // assign a task to either dropped the assignment or invented an id. The app closed the same
     // trap in its TODO-490; this is that fix on the server side. (TODO-524)
     const selfOwnerId = getAppOwnerId();
     if (ref?.isOwner && selfOwnerId && !members.some((m) => m.userAppOwnerId === selfOwnerId)) {
@@ -3741,6 +3749,7 @@ async function bulkUpdateSharedTasks(
   try {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const ownerId = sharedOwner.id as string;
+    if (args.assigneeId) await assertAssignable(projectEvolu, ownerId, args.assigneeId);
     const skipped: string[] = [];
 
     // Build the changes first, apply them second. The waiter has to hang off a
@@ -4312,6 +4321,7 @@ async function updateSharedWorklog(
     const updates: Record<string, unknown> = { id: args.id as WorklogId };
 
     if (args.durationMinutes !== undefined) {
+      assertWorklogDuration(args.durationMinutes);
       updates.durationMinutes = Int.orThrow(args.durationMinutes);
     }
     if (args.description !== undefined) {
@@ -4442,6 +4452,34 @@ async function deleteSharedTaskLink(
  * alone could read another project's task. Fields being set in the same call
  * win over the stored ones.
  */
+/**
+ * Refuse an assignee nobody in the project knows. (TODO-564)
+ *
+ * A shared task names people by their AppOwner id, so a personal `user.id` or
+ * a made-up one left the task assigned to nobody, with success. The caller is
+ * always a possible assignee: the owner has no `projectMember` row until
+ * somebody joins, and a joiner's own may not have synced yet. (app TODO-490)
+ */
+async function assertAssignable(projectEvolu: any, ownerId: string, assigneeId: string): Promise<void> {
+  if (assigneeId === getAppOwnerId()) return;
+  const query = projectEvolu.createQuery((db: any) =>
+    db.selectFrom("projectMember")
+      .select(["id"])
+      .where("userAppOwnerId", "=", assigneeId)
+      .where("ownerId", "=", ownerId)
+      .where("isDeleted", "is not", SQLITE_TRUE)
+      .where("isKicked", "is not", SQLITE_TRUE)
+      .where("isBlocked", "is not", SQLITE_TRUE)
+      .where("isPending", "is not", SQLITE_TRUE)
+      .limit(1),
+  );
+  if (((await projectEvolu.loadQuery(query)) ?? []).length === 0) {
+    throw new Error(
+      `Assignee ${assigneeId} is not an active member of this shared project. Use a userAppOwnerId from td_list_shared_members.`,
+    );
+  }
+}
+
 async function recurrenceOutcomeFor(
   projectEvolu: any,
   taskId: string,

@@ -142,3 +142,35 @@ describe("the plan", () => {
     ).rejects.toThrow(/free plan/);
   }, 20_000);
 });
+
+describe.each(["personal", "shared"] as const)("values a tool does not store, %s (TODO-564)", (kind) => {
+  const { args, tool, project, rows } = place[kind];
+  const run = (verb: string, noun: string, payload: Record<string, unknown>) => env.call(tool(verb, noun), { ...args(), ...payload });
+
+  it("no time below a minute, no stranger as the assignee, no loop of parents", async () => {
+    const { taskId: parent } = await run("create", "task", { projectId: project(), name: "parent" });
+    const { taskId: child } = await run("create", "task", { projectId: project(), name: "child", parentTaskId: parent });
+    const { worklogId } = await run("add", "worklog", { taskId: parent, durationMinutes: 10 });
+    const stranger = "AAAAAAAAAAAAAAAAAAAAAA";
+
+    await expect(run("add", "worklog", { taskId: parent, durationMinutes: -30 })).rejects.toThrow(/above zero/);
+    await expect(run("update", "worklog", { id: worklogId, durationMinutes: 0 })).rejects.toThrow(/above zero/);
+    await expect(run("update", "task", { id: parent, assigneeId: stranger })).rejects.toThrow(/Assignee/);
+    await expect(run("create", "task", { projectId: project(), name: "x", assigneeId: stranger })).rejects.toThrow(/Assignee/);
+    await expect(run("bulk_update", "tasks", { taskIds: [parent], assigneeId: stranger })).rejects.toThrow(/Assignee/);
+    await expect(run("update", "task", { id: parent, parentTaskId: parent })).rejects.toThrow(/own parent/);
+    await expect(run("update", "task", { id: parent, parentTaskId: child })).rejects.toThrow(/is a subtask of/);
+    await expect(run("update", "task", { id: child, parentTaskId: stranger })).rejects.toThrow(/Parent task not found/);
+
+    const mine = (await rows("task", ["id", "assigneeId", "parentTaskId"])).filter((t) => [parent, child].includes(t.id));
+    expect(mine.find((t) => t.id === parent)).toMatchObject({ assigneeId: null, parentTaskId: null });
+    expect(mine.find((t) => t.id === child)).toMatchObject({ parentTaskId: parent });
+    expect((await rows("worklog", ["taskId", "durationMinutes"])).filter((w) => w.taskId === parent)).toMatchObject([{ durationMinutes: 10 }]);
+
+    // The people who may be assigned: a known user, or a member. An owner who
+    // shares a project with nobody yet has no member row. (app TODO-490)
+    const me = kind === "shared" ? env.evolu.getAppOwnerId() : (await env.call("td_create_user", { name: "Eva" })).userId;
+    await run("update", "task", { id: child, assigneeId: me, parentTaskId: null });
+    expect((await rows("task", ["id", "assigneeId", "parentTaskId"])).find((t) => t.id === child)).toMatchObject({ assigneeId: me, parentTaskId: null });
+  }, 60_000);
+});

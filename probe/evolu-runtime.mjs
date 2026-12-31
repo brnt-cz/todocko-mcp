@@ -110,10 +110,11 @@ try {
   try { parsed = JSON.parse(healthText); } catch { /* text form */ }
   const onSuccess = parsed?.onSuccessCount ?? (healthText.match(/"onSuccessCount":\s*(\d+)/)?.[1]);
   const onError = parsed?.onErrorCount ?? (healthText.match(/"onErrorCount":\s*(\d+)/)?.[1]);
-  // Exactly two, one per mutation: a wrong option name is ignored at runtime,
-  // the write still lands and the tool still reports success, so only the
-  // count tells the two apart.
-  check("onSuccess fires once per mutation (Evolu 8.28 name)", Number(onSuccess) === 2, `onSuccessCount=${onSuccess}, expected 2`);
+  // Exactly three: the project, the task, and the follow-up update of the task
+  // that createTask has made with callbacks of its own since TODO-534. A wrong
+  // option name is ignored at runtime, the write still lands and the tool still
+  // reports success, so only the count tells the two apart.
+  check("onSuccess fires once per mutation (Evolu 8.28 name)", Number(onSuccess) === 3, `onSuccessCount=${onSuccess}, expected 3`);
   check("no mutation was refused", Number(onError) === 0, `onErrorCount=${onError}`);
 
   // A client that crashed sends no signal, its end of the pipe just closes.

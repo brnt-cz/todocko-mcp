@@ -1,4 +1,4 @@
-import { relayHttpBase } from "./pure.js";
+import { relayHttpBase, RELAY_REQUEST_TIMEOUT_MS } from "./pure.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 
@@ -37,7 +37,7 @@ async function listGitEvents(args: { taskCode: string }) {
   const relayUrl = relayHttpBase(process.env.TODOCKO_RELAY_URL);
   const url = `${relayUrl}/api/git-events/${encodeURIComponent(args.taskCode)}`;
 
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(RELAY_REQUEST_TIMEOUT_MS) });
 
   if (!response.ok) {
     throw new Error(`Failed to fetch git events: ${response.status} ${response.statusText}`);

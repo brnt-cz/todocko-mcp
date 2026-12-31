@@ -1,5 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { relayHttpBase } from "./pure.js";
+import { relayHttpBase, RELAY_REQUEST_TIMEOUT_MS } from "./pure.js";
 import { getAppOwnerId } from "../evolu.js";
 import { signOwnerRequest } from "../utils/ownerSignature.js";
 
@@ -52,6 +52,7 @@ async function signedFetch(
     method,
     headers: { "Content-Type": "application/json", ...headers },
     ...(payload ? { body: payload } : {}),
+    signal: AbortSignal.timeout(RELAY_REQUEST_TIMEOUT_MS),
   });
 }
 

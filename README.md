@@ -630,6 +630,11 @@ todo add "X" --json
   `startDate`, `endDate`, ...) must be `YYYY-MM-DD`; where the schema says datetime
   (`completedAt`, `expiresAt`, activity-log `from`/`to`) an ISO datetime is accepted too.
   `deadline: "zitra"` used to be stored verbatim with nothing reporting it.
+- Values the app would not offer are refused as well (TODO-564): time below one minute, an
+  assignee who is not a known user (in a shared project: not an active member), and a parent
+  that does not exist, is the task itself or is one of its subtasks.
+- "Today" is the day in the time zone the server runs in, not in UTC. A worklog without
+  `loggedAt` logged right after midnight used to land on the day before. (TODO-564)
 - Attachments: paths are judged after symlinks are resolved, so a link inside the allowed
   directory no longer leads out of it. Downloads now refuse dotfiles (as uploads already
   did) and never replace an existing file unless `overwrite: true` is passed.
@@ -1012,8 +1017,10 @@ založí projekt a úkol, přečte ho zpátky a spočítá callbacky mutací. B�
 izolovaně: `HOME` míří do `/var/tmp`, takže si otevře vlastní databázi místo
 uživatelovy `~/.todocko`, a relay URL je mrtvý port, takže nic neleze ven.
 Frázi si generuje sama a nikam ji nevypisuje. Ověřená i pozitivní kontrolou:
-vrácení jednoho volání na `onComplete` shodí sondu na `onSuccessCount=1,
-expected 2`, zatímco build i testy zůstanou zelené.
+vrácení jednoho volání na `onComplete` shodí kontrolu `onSuccessCount`, zatímco
+build i testy zůstanou zelené. Očekávají se tři potvrzení: projekt, úkol a jeho
+dopsání, které má od TODO-534 vlastní callbacky. Nakonec sonda zavře stdin
+a ověří, že server skončil a vrátil zámek databáze.
 
 Od Evolu 8.20.3 nese zápis do sdílené instance celého ownera,
 `{ owner: sharedOwner }`, ne `{ ownerId }`. Zapomenuté `ownerId` Evolu ignoruje
@@ -1729,6 +1736,11 @@ todo add "X" --json
   `endDate`, …) musí být `YYYY-MM-DD`; kde schéma mluví o datetime (`completedAt`,
   `expiresAt`, `from`/`to` v activity logu), projde i ISO datetime. `deadline: "zítra"`
   se dřív uložilo doslova a nikdo se to nedozvěděl.
+- Odmítnou se i hodnoty, které by aplikace nenabídla (TODO-564): čas pod jednu minutu,
+  řešitel, který není známý uživatel (ve sdíleném projektu aktivní člen), a rodič, který
+  neexistuje, je to úkol sám nebo jeho podúkol.
+- „Dnes" je den v časovém pásmu, kde server běží, ne v UTC. Worklog bez `loggedAt` zapsaný
+  po půlnoci dřív spadl na předchozí den. (TODO-564)
 - Přílohy: cesty se vyhodnocují až po rozpadnutí symlinků, takže odkaz uvnitř povoleného
   adresáře už nevede ven. Stahování nově odmítá tečkové soubory (stejně jako nahrávání)
   a nepřepíše existující soubor, dokud nepošleš `overwrite: true`.

@@ -1,3 +1,4 @@
+import { localDay } from "../utils/localDay.js";
 /**
  * Which tasks a listing shows, and in what order (TODO-473).
  *
@@ -32,10 +33,7 @@ const CLOSED = new Set(["done", "recurring"]);
 const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 
 /** A date-only string, so comparisons stay lexicographic and timezone-free. */
-export function today(now: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
+export { localDay as today };
 
 /** Dates arrive as timestamps or as YYYY-MM-DD; only the day part matters. */
 function day(value: string | null): string | null {
@@ -96,7 +94,7 @@ export function selectList<T extends ListedTask>(tasks: T[], filter: ListFilter 
  * Note that a closed task never qualifies, however old its deadline. An
  * overdue done task is not work.
  */
-export function selectToday<T extends ListedTask>(tasks: T[], now: string = today()): (T & { reason: TodayReason })[] {
+export function selectToday<T extends ListedTask>(tasks: T[], now: string = localDay()): (T & { reason: TodayReason })[] {
   const out: (T & { reason: TodayReason })[] = [];
   for (const task of tasks) {
     if (CLOSED.has(task.status)) continue;

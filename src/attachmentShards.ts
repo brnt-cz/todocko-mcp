@@ -2,7 +2,7 @@ import { createOwnerWebSocketTransport, deriveShardOwner } from "@evolu/common";
 import type { OwnerWebSocketTransport, ShardOwner } from "@evolu/common";
 import { syncStateToOwnerSyncStatus } from "@evolu/common/local-first";
 import { getAppOwner, getAppOwnerId, getAppSyncState, getEvolu, getRelayServers } from "./evolu.js";
-import { relayHttpBase } from "./tools/pure.js";
+import { relayHttpBase, RELAY_REQUEST_TIMEOUT_MS } from "./tools/pure.js";
 import { signOwnerRequest } from "./utils/ownerSignature.js";
 
 /**
@@ -114,6 +114,7 @@ async function signedRelayCall(method: "POST" | "DELETE", path: string, payload:
     method,
     headers: { "Content-Type": "application/json", ...headers },
     body,
+    signal: AbortSignal.timeout(RELAY_REQUEST_TIMEOUT_MS),
   });
   return { status: response.status, body: await response.json().catch(() => null) };
 }
