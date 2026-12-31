@@ -841,6 +841,14 @@ export function getAppSyncState(): { name: string; get: () => any; subscribe: (l
   return { name: evolu.name as string, get: () => store.get(), subscribe: (listener) => store.subscribe(listener) };
 }
 
+/** The same for the shared-project instance. Both instances share one worker, so also one store. (TODO-553) */
+export function getProjectSyncState(): ReturnType<typeof getAppSyncState> {
+  const store = appSyncStateStore;
+  const evolu = projectEvoluInstance as any;
+  if (!store || !evolu) return null;
+  return { name: evolu.name as string, get: () => store.get(), subscribe: (listener) => store.subscribe(listener) };
+}
+
 /** The throwaway owner of the shared instance. See deriveProjectInstanceOwner. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let projectAppOwnerForProcess: any = null;

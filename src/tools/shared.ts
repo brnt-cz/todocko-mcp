@@ -31,7 +31,7 @@ import {
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { basename, dirname } from "path";
 import { lookup } from "mime-types";
-import { safeLoadQuery, effectiveCreatedAt, resolveCompletedAt, type SharedProjectRefLite } from "./pure.js";
+import { safeLoadQuery, effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance, type SharedProjectRefLite } from "./pure.js";
 import { resolveSharedOwner, loadSharedProjectRef, logSharedActivity, logSharedTaskChanges, logSharedProjectChanges, OWNER_SECRET_DESCRIPTION } from "./sharedAccess.js";
 import { loadOwnerSideRecords, recordMemberGrant } from "./ownerGrants.js";
 import { resolveVerifiedPermission, effectivePermission } from "../memberVerification.js";
@@ -326,6 +326,14 @@ export const sharedTools: Tool[] = [
         sprintNumber: { type: "number", description: "Sprint number" },
         parentTaskId: { type: "string", description: "Parent task ID to create this as a sub-task" },
         code: { type: "string", description: "Override auto-generated task code (e.g., 'PROJ-12'). Must match the project code format." },
+        isBlocked: {
+          type: "boolean",
+          description: "Set blocked status",
+        },
+        blockedReason: {
+          type: "string",
+          description: "Reason for being blocked",
+        },
         completedAt: { type: "string", description: "ISO timestamp for when the task was completed (only meaningful when status='done')" },
       },
       required: ["sharedOwnerId", "projectId"],
@@ -1492,6 +1500,7 @@ async function updateSharedTask(
     parentTaskId?: string | null;
     completedAt?: string | null;
     isDeleted?: boolean;
+    moveTo?: MoveWithinInstance;
   }
 ) {
   const projectEvolu = getProjectEvolu();
@@ -1514,6 +1523,10 @@ async function updateSharedTask(
       id: args.id as TaskId,
     };
 
+    if (args.moveTo) {
+      updates.projectId = args.moveTo.projectId as ProjectId;
+      if (args.moveTo.title) updates.title = NonEmptyTrimmedString100.orThrow(args.moveTo.title);
+    }
     if (args.name !== undefined) {
       updates.name = args.name ? NonEmptyTrimmedString100.orThrow(args.name) : null;
     }
@@ -1561,7 +1574,7 @@ async function updateSharedTask(
       updates.recurrenceEndDate = args.recurrenceEndDate || null;
     }
     if (args.recurrenceDay !== undefined) {
-      updates.recurrenceDay = args.recurrenceDay || null;
+      updates.recurrenceDay = recurrenceDayValue(args.recurrenceDay);
     }
     if (args.sprintNumber !== undefined) {
       updates.sprintNumber = args.sprintNumber ? Int.orThrow(args.sprintNumber) : null;
@@ -1637,6 +1650,9 @@ async function createSharedTask(
     parentTaskId?: string;
     code?: string;
     completedAt?: string;
+    isBlocked?: boolean;
+    blockedReason?: string;
+    copyOf?: CopiedTask;
   }
 ) {
   const projectEvolu = getProjectEvolu();
@@ -1650,6 +1666,7 @@ async function createSharedTask(
 
   // Clear, actionable error before the opaque Evolu orThrow (TODO-181)
   assertMaxLength(args.description, MAX_RICH_TEXT_LENGTH, "description");
+  assertMaxLength(args.blockedReason, 1000, "blockedReason");
 
   try {
     // Resolve the project (scoped to this shared owner) to derive the task code.
@@ -1727,10 +1744,11 @@ async function createSharedTask(
           scheduledDate: args.scheduledDate || null,
           assigneeId: args.assigneeId ? (args.assigneeId as UserId) : null,
           estimate: args.estimate ? Int.orThrow(args.estimate) : null,
-          position: Int.orThrow(topPositionForNewTask(minPosition)),
+          position: Int.orThrow(args.copyOf ? args.copyOf.position : topPositionForNewTask(minPosition)),
           isOnProduction: args.isOnProduction ? SQLITE_TRUE : null,
-          isBlocked: null,
-          blockedReason: null,
+          isBlocked: args.isBlocked ? SQLITE_TRUE : null,
+          blockedReason: args.blockedReason ? NonEmptyTrimmedString1000.orThrow(args.blockedReason) : null,
+          ...(args.copyOf?.createdAt ? { originalCreatedAt: args.copyOf.createdAt } : {}),
           // Was hardcoded null, so a task could not be created already done with
           // its real completion time, which an import or a backfill needs.
           // (TODO-302)
@@ -1738,7 +1756,7 @@ async function createSharedTask(
           recurrenceType: args.recurrenceType || null,
           recurrenceInterval: args.recurrenceInterval ? Int.orThrow(args.recurrenceInterval) : null,
           recurrenceEndDate: args.recurrenceEndDate || null,
-          recurrenceDay: args.recurrenceDay || null,
+          recurrenceDay: recurrenceDayValue(args.recurrenceDay),
           sprintNumber: args.sprintNumber ? Int.orThrow(args.sprintNumber) : null,
           ...(args.parentTaskId ? { parentTaskId: args.parentTaskId as TaskId } : {}),
         } as any,
@@ -1756,8 +1774,9 @@ async function createSharedTask(
       // The project's default tags, same as the app pre-ticks them in its form and
       // as td_create_task applies them for own projects (TODO-239). Non-fatal: the
       // task is already saved, so a failure here is reported, not thrown.
+      // A copy (td_move_task) carries its own tags instead.
       const appliedTags: string[] = [];
-      try {
+      if (!args.copyOf) try {
         const tagsQuery = projectEvolu.createQuery((db: any) =>
           db
             .selectFrom("tag")
@@ -1944,7 +1963,7 @@ async function addSharedWorklog(
     durationMinutes: number;
     description?: string;
     loggedAt?: string;
-    userId?: string;
+    userId?: string | null;
   }
 ) {
   const projectEvolu = getProjectEvolu();
@@ -1970,7 +1989,7 @@ async function addSharedWorklog(
       // through an agent used to show up with no author while everything
       // around it had one, and ownerIdentityRepair cannot mend a null.
       // (TODO-524)
-        userId: (args.userId ?? getAppOwnerId()) as UserId | null,
+        userId: (args.userId === undefined ? getAppOwnerId() : args.userId) as UserId | null,
         durationMinutes: Int.orThrow(args.durationMinutes),
         description: args.description ? NonEmptyTrimmedString1000.orThrow(args.description) : null,
         loggedAt: args.loggedAt || new Date().toISOString().split("T")[0],
@@ -2192,7 +2211,7 @@ async function listSharedTaskComments(
 }
 
 async function createSharedTaskComment(
-  args: { sharedOwnerId: string; ownerSecret?: string; taskId: string; content: string; userId?: string }
+  args: { sharedOwnerId: string; ownerSecret?: string; taskId: string; content: string; userId?: string | null }
 ) {
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
@@ -2215,7 +2234,7 @@ async function createSharedTaskComment(
       // through an agent used to show up with no author while everything
       // around it had one, and ownerIdentityRepair cannot mend a null.
       // (TODO-524)
-        userId: (args.userId ?? getAppOwnerId()) as UserId | null,
+        userId: (args.userId === undefined ? getAppOwnerId() : args.userId) as UserId | null,
         content: EvoluString.orThrow(args.content),
       },
       { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }

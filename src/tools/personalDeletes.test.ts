@@ -68,8 +68,9 @@ const EXEMPT: Record<string, { why: string; proof: (d: Delete) => boolean }> = {
     why: "nemaže samo, předává to `td_delete_task` nebo `td_delete_shared_task`, které řádek kontrolují (TODO-525)",
     proof: (d) =>
       d.writes.length === 0 &&
-      callsTo(d, /^handleTaskTool$/, "td_delete_task").length > 0 &&
-      callsTo(d, /^handleSharedTool$/, "td_delete_shared_task").length > 0,
+      callsTo(d, /^callTool$/).length > 0 &&
+      saysInCode(d, "td_delete_task") &&
+      saysInCode(d, "td_delete_shared_task"),
   },
   "tools/userMessages.ts:deleteUserMessage": {
     why: "goes to the relay, not to Evolu, so there is no row to conjure",

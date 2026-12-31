@@ -76,8 +76,12 @@ function release(owner: ShardOwner): void {
  * `false` znamená „ještě ne", ne chybu. U nahrávání je ten rozdíl podstatný:
  * nedokončené nahrání se musí ohlásit volajícímu, aby obsah nevypadal uložený.
  */
-export function waitForOwnerSynced(ownerId: string, timeoutMs = SYNC_TIMEOUT_MS): Promise<boolean> {
-  const state = getAppSyncState();
+export function waitForOwnerSynced(
+  ownerId: string,
+  timeoutMs = SYNC_TIMEOUT_MS,
+  /** The instance the owner is registered in; a shared project is in the other one. */
+  state = getAppSyncState(),
+): Promise<boolean> {
   // Bez stavu se čekat nedá; tvrdit „nahráno" by bylo horší než přiznat „nevím".
   if (!state) return Promise.resolve(false);
   const isSynced = () => syncStateToOwnerSyncStatus(state.get(), state.name as never, ownerId as never).type === "Synced";

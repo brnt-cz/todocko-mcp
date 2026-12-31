@@ -4,7 +4,7 @@ import { NonEmptyTrimmedString100, NonEmptyTrimmedString1000, Int } from "@evolu
 import { SQLITE_TRUE, type TaskId, type TagId, type ProjectId, type UserId, type DeploymentStageId, type EvoluInstance, getSyncHealth, getAppOwnerId } from "../evolu.js";
 import { onMarkedDone, applyDoneOutcome } from "../utils/recurrenceTransition.js";
 import { createMutationWaiter, assertMutation, waitForSync, safeLoadQuery, withTaskCodeLock, nextTaskCode, assertTaskCodeForProject, assertMaxLength, RichTextString, MAX_RICH_TEXT_LENGTH, topPositionForNewTask, defaultTagIdsForProject, assertRowExists, assertNotSharedProject } from "./helpers.js";
-import { effectiveCreatedAt, resolveCompletedAt } from "./pure.js";
+import { effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance } from "./pure.js";
 import { freeTierNote } from "./tierWarning.js";
 import { logTaskCreate, logTaskDelete, logTaskUpdate, TRACKED_TASK_FIELDS } from "../utils/activityLog.js";
 import { assertCopyCanNumberTasks } from "../utils/syncFreshness.js";
@@ -135,6 +135,14 @@ export const taskTools: Tool[] = [
         code: {
           type: "string",
           description: "Override auto-generated task code (e.g., 'TODO-134'). Use only to restore deleted tasks.",
+        },
+        isBlocked: {
+          type: "boolean",
+          description: "Set blocked status",
+        },
+        blockedReason: {
+          type: "string",
+          description: "Reason for being blocked",
         },
         completedAt: {
           type: "string",
@@ -724,11 +732,15 @@ async function createTask(
     code?: string;
     completedAt?: string;
     isOnProduction?: boolean;
+    isBlocked?: boolean;
+    blockedReason?: string;
+    copyOf?: CopiedTask;
   }
 ) {
   // Validate field lengths up-front for clear errors (Evolu caps these).
   assertMaxLength(args.name, 100, "name");
   assertMaxLength(args.description, MAX_RICH_TEXT_LENGTH, "description");
+  assertMaxLength(args.blockedReason, 1000, "blockedReason");
   // Opakování je placená funkce; úkol bez ní vznikne, jen se nebude opakovat,
   // a agent se to musí dozvědět teď, ne až uživatel čeká na další kolo.
   // (TODO-524)
@@ -820,15 +832,16 @@ async function createTask(
       scheduledDate: args.scheduledDate || null,
       assigneeId: args.assigneeId ? (args.assigneeId as UserId) : null,
       estimate: args.estimate ? Int.orThrow(args.estimate) : null,
-      position: Int.orThrow(topPositionForNewTask(minPosition)),
+      position: Int.orThrow(args.copyOf ? args.copyOf.position : topPositionForNewTask(minPosition)),
       completedAt: args.completedAt || null,
       isOnProduction: args.isOnProduction ? SQLITE_TRUE : null,
-      isBlocked: null,
-      blockedReason: null,
+      isBlocked: args.isBlocked ? SQLITE_TRUE : null,
+      blockedReason: args.blockedReason ? NonEmptyTrimmedString1000.orThrow(args.blockedReason) : null,
+      ...(args.copyOf?.createdAt ? { originalCreatedAt: args.copyOf.createdAt } : {}),
       recurrenceType: args.recurrenceType || null,
       recurrenceInterval: args.recurrenceInterval ? Int.orThrow(args.recurrenceInterval) : null,
       recurrenceEndDate: args.recurrenceEndDate || null,
-      recurrenceDay: args.recurrenceDay || null,
+      recurrenceDay: recurrenceDayValue(args.recurrenceDay),
       sprintNumber: args.sprintNumber ? Int.orThrow(args.sprintNumber) : null,
       ...(args.parentTaskId ? { parentTaskId: args.parentTaskId as TaskId } : {}),
     } as any, { onSuccess: waiter.onSuccess, onError: waiter.onError });
@@ -847,7 +860,8 @@ async function createTask(
 
   logTaskCreate(evolu, result.id);
 
-  const appliedTags = await applyDefaultTags(evolu, result.id as TaskId, args.projectId);
+  // A copy carries its own tags; the defaults are for tasks that start here.
+  const appliedTags = args.copyOf ? [] : await applyDefaultTags(evolu, result.id as TaskId, args.projectId);
   // Tier caps live in the browser only; without this a free owner would meet the
   // limit for the first time in the app, after the fact. (TODO-243)
   const tierNote = await freeTierNote(evolu, "task");
@@ -933,6 +947,7 @@ async function updateTask(
     parentTaskId?: string | null;
     completedAt?: string | null;
     isDeleted?: boolean;
+    moveTo?: MoveWithinInstance;
   }
 ) {
   // An id nobody has is not an error for Evolu, it is an insert. (TODO-292)
@@ -954,6 +969,10 @@ async function updateTask(
     updates.isDeleted = (args.isDeleted ? SQLITE_TRUE : (0 as unknown as typeof SQLITE_TRUE));
   }
 
+  if (args.moveTo) {
+    updates.projectId = args.moveTo.projectId as ProjectId;
+    if (args.moveTo.title) updates.title = NonEmptyTrimmedString100.orThrow(args.moveTo.title);
+  }
   if (args.name !== undefined) {
     updates.name = args.name ? NonEmptyTrimmedString100.orThrow(args.name) : null;
   }
@@ -1001,7 +1020,7 @@ async function updateTask(
     updates.recurrenceEndDate = args.recurrenceEndDate || null;
   }
   if (args.recurrenceDay !== undefined) {
-    updates.recurrenceDay = args.recurrenceDay || null;
+    updates.recurrenceDay = recurrenceDayValue(args.recurrenceDay);
   }
   if (args.sprintNumber !== undefined) {
     updates.sprintNumber = args.sprintNumber ? Int.orThrow(args.sprintNumber) : null;
