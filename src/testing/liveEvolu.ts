@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
  *
  * Isolated on purpose. HOME and the working directory are a fresh temporary
  * directory, so nothing opens `~/.todocko`; the relay is Evolu's own, started
- * here on a free port (from TODOCKO_TEST_PORTS="first-last" when set); the mnemonic is generated and never leaves the process.
+ * here on a free port (from TODOCKO_TEST_PORTS="first-last" when set); the
+ * mnemonic is generated and never leaves the process.
  * One environment per test file, because `src/evolu.ts` keeps its instances in
  * the module.
  */
@@ -46,12 +47,22 @@ export async function startLiveEvolu(): Promise<LiveEnv> {
   const { createOwnerSecret, createSharedOwner, ownerSecretToMnemonic } = await import("@evolu/common/local-first");
   const { createRelay, createRelayDeps } = await import("@evolu/nodejs");
 
-  const relayPort = await freePort();
-  const relayRun = createRun(createRelayDeps());
-  const relay = await relayRun(
-    createRelay({ port: Port.orThrow(relayPort), name: Name.orThrow("relay"), isOwnerWithinQuota: () => true }),
-  );
-  if (!relay.ok) throw new Error("the test relay did not start");
+  // Evolu's relay takes a port number, not a socket, so another test file can
+  // take the port between finding it and using it.
+  const startRelay = async (attempts = 5): Promise<{ relayPort: number; relay: AsyncDisposable }> => {
+    const relayPort = await freePort();
+    try {
+      const relay = await createRun(createRelayDeps())(
+        createRelay({ port: Port.orThrow(relayPort), name: Name.orThrow("relay"), isOwnerWithinQuota: () => true }),
+      );
+      if (relay.ok) return { relayPort, relay: relay.value as unknown as AsyncDisposable };
+    } catch (error) {
+      if (attempts <= 1) throw error;
+    }
+    if (attempts <= 1) throw new Error("the test relay did not start");
+    return startRelay(attempts - 1);
+  };
+  const { relayPort, relay } = await startRelay();
 
   let tier: Record<string, unknown> | undefined = { tier: "pro" };
   let online = true;
@@ -64,6 +75,12 @@ export async function startLiveEvolu(): Promise<LiveEnv> {
   process.env.TODOCKO_RELAY_URL = `ws://127.0.0.1:${port}`;
 
   const evolu = await import("../evolu.js");
+  // The relay is fixed when that module loads. If the test file had imported it
+  // (or a tool) statically, it would hold another one, production by default.
+  const relays = evolu.getSyncHealth().relayServers.map((url) => new URL(url).host);
+  if (relays.length !== 1 || relays[0] !== `127.0.0.1:${port}`) {
+    throw new Error("src/evolu.ts was loaded before the test relay was set; import tools dynamically, after startLiveEvolu()");
+  }
   const { handleToolCall } = await import("../tools/index.js");
   await evolu.initEvolu(mnemonic);
   await evolu.initProjectEvolu();
@@ -116,17 +133,20 @@ export async function startLiveEvolu(): Promise<LiveEnv> {
       server.close();
       await (app as any)[Symbol.asyncDispose]?.();
       await (project as any)[Symbol.asyncDispose]?.();
-      await (relay.value as any)[Symbol.asyncDispose]?.();
+      await relay[Symbol.asyncDispose]();
       process.chdir(cwd);
       rmSync(home, { recursive: true, force: true });
     },
   };
 }
 
-/** Listens on a free port, or on the first free one of TODOCKO_TEST_PORTS. */
+/** Listens on a free port, or on any free one of TODOCKO_TEST_PORTS. */
 async function listen(server: Server): Promise<number> {
   const [first, last] = (process.env.TODOCKO_TEST_PORTS ?? "0-0").split("-").map(Number) as [number, number];
-  for (let port = first; port <= last; port++) {
+  const size = last - first + 1;
+  const offset = Math.floor(Math.random() * size);
+  for (let i = 0; i < size; i++) {
+    const port = first + ((offset + i) % size);
     const bound = await new Promise<boolean>((resolve) => {
       server.once("error", () => resolve(false));
       server.listen(port, "127.0.0.1", () => resolve(true));

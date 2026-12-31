@@ -87,6 +87,15 @@ describe("nástroje placených funkcí se ptají na tarif", () => {
     ["tags.ts", "createTag", "hasTags"],
     ["taskTemplates.ts", "createTaskTemplate", "hasTaskTemplates"],
     ["deploymentStages.ts", "createDeploymentStage", "hasDeploymentStages"],
+    // Shared writes and updates had none. (TODO-563)
+    ["tags.ts", "updateTag", "hasTags"],
+    ["taskTemplates.ts", "updateTaskTemplate", "hasTaskTemplates"],
+    ["deploymentStages.ts", "updateDeploymentStage", "hasDeploymentStages"],
+    ["shared.ts", "createSharedTag", "hasTags"],
+    ["shared.ts", "updateSharedTag", "hasTags"],
+    ["shared.ts", "createSharedDeploymentStage", "hasDeploymentStages"],
+    ["shared.ts", "updateSharedDeploymentStage", "hasDeploymentStages"],
+    ["shared.ts", "bulkUpdateSharedTasks", "hasBulkActions"],
     ["tasks.ts", "bulkUpdateTasks", "hasBulkActions"],
     ["tasks.ts", "bulkDeleteTasks", "hasBulkActions"],
   ] as const;
@@ -98,10 +107,15 @@ describe("nástroje placených funkcí se ptají na tarif", () => {
     });
   }
 
-  it("zakládání opakovaného úkolu se ptá taky", () => {
-    const parsed = parsedTool("tasks.ts");
-    const [gate] = tierGates(parsed, functionNamed(parsed, "createTask"), "hasRecurringTasks");
-    expect(gate, "createTask žádá hasRecurringTasks").toBeDefined();
+  it.each([
+    ["tasks.ts", "createTask"],
+    ["tasks.ts", "updateTask"],
+    ["shared.ts", "createSharedTask"],
+    ["shared.ts", "updateSharedTask"],
+  ])("opakování se ptá taky: %s %s", (file, fn) => {
+    const parsed = parsedTool(file);
+    const [gate] = tierGates(parsed, functionNamed(parsed, fn), "hasRecurringTasks");
+    expect(gate, `${fn} žádá hasRecurringTasks`).toBeDefined();
     // A jen tehdy, když o opakování vážně jde: obyčejný úkol se na relay ptát
     // nemá. Brána musí ležet v tom `if`, ne jen vedle něj. (TODO-534)
     let guarded = false;

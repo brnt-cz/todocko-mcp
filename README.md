@@ -153,7 +153,7 @@ The installer will:
 | `td_search_tasks` | Search tasks by text |
 | `td_bulk_update_tasks` | Bulk update multiple tasks |
 | `td_bulk_delete_tasks` | Bulk delete multiple tasks |
-| `td_delete_task` | Soft-delete a single personal task (cascades to its worklogs and attachments). |
+| `td_delete_task` | Soft-delete a single personal task (cascades to everything that belongs to it: attachments, worklogs, checklist, comments, tags and links). |
 | `td_list_git_events` | List git events (push, PR opened/merged/closed) for a task by its code. |
 | `td_move_task` | Move a task and its subtasks to another project, including between the personal and a shared one. Carries worklogs, comments, checklist, tags, links and attachments, checks the copy and only then deletes the source; reports what could not come along. |
 | `td_set_intent` | Say what you are working on. The app shows it in the agent status pill instead of the mechanical line, until you change it. In-memory for this session; nothing is written to the user's data. |
@@ -363,7 +363,7 @@ Shared projects (TODO-235):
 | `td_update_shared_project_doc` | Update a document page in a shared project |
 | `td_delete_shared_project_doc` | Delete a document page in a shared project (soft delete) |
 | `td_create_shared_task` | Create a task in a shared project. |
-| `td_delete_shared_task` | Soft-delete a task in a shared project (cascades to its checklist items and comments). |
+| `td_delete_shared_task` | Soft-delete a task in a shared project (cascades to everything that belongs to it: attachments, worklogs, checklist, comments, tags and links). |
 | `td_list_shared_worklogs` | List worklogs for a task in a shared project. |
 | `td_add_shared_worklog` | Add a worklog to a task in a shared project. |
 | `td_delete_shared_worklog` | Soft-delete a worklog in a shared project. |
@@ -390,7 +390,7 @@ Shared projects (TODO-235):
 | `td_get_shared_task` | Get one task in a shared project by ID or code, with its worklog total, checklist and comment counts. |
 | `td_list_shared_task_tags` | List the tags on a task in a shared project. |
 | `td_bulk_update_shared_tasks` | Update several tasks in a shared project at once. |
-| `td_bulk_delete_shared_tasks` | Soft-delete several tasks in a shared project at once, cascading their checklist items and comments. |
+| `td_bulk_delete_shared_tasks` | Soft-delete several tasks in a shared project at once, with the same cascade. `cascaded` counts the rows per table. |
 | `td_update_shared_worklog` | Update a worklog in a shared project. |
 | `td_list_shared_activity_log` | List activity log entries for a shared project. |
 
@@ -729,6 +729,10 @@ The lock is `~/.todocko/todocko-<owner>.lock` next to the database. It holds the
 owning pid; after a crash the next start detects it as stale
 (`process.kill(pid, 0)`) and takes it over.
 
+The server ends when its client closes stdin, after the calls already running
+have finished (30 seconds at most). A client that crashed sends no signal, and
+the server used to stay behind holding the lock. (TODO-563)
+
 If you really need a second instance (the `todo` CLI next to the MCP, say), give
 it its own database name:
 ```bash
@@ -859,7 +863,21 @@ filter shows it.
 `assertTierFeature()` refuses them now, with a message naming the plan that
 has the feature. The rule the app learned in TODO-308 applies here as well:
 a plan feature has to be turned off, not just hidden. An unread tier stays
-silent, as everywhere else.
+silent, as everywhere else, and so does a relay answer without a `tier` field.
+
+Updates and the shared tools ask too, about the plan of the account that calls.
+Deleting such a thing, or switching recurrence off, is possible on every plan.
+(TODO-563)
+
+### Deleting and restoring a task
+
+A task goes to the bin with its attachments, worklogs, checklist, comments, tags
+and links, in both instances and by every route: the delete tools, the bulk ones
+and `isDeleted: true` on update. `isDeleted: false` brings back the task and what
+left with it. Rows deleted on their own earlier stay deleted, attachments whose
+content is gone too, and the task gets a new code, because the old one may be
+taken by now. The table list is in `src/tools/taskCascade.ts` and mirrors the
+app's `db/taskCascade.ts`. (TODO-563)
 
 ### Parity with the app
 
@@ -1205,7 +1223,7 @@ Instalátor:
 | `td_search_tasks` | Vyhledávání úkolů podle textu |
 | `td_bulk_update_tasks` | Hromadná aktualizace více úkolů (včetně sprintNumber) |
 | `td_bulk_delete_tasks` | Hromadné smazání více úkolů |
-| `td_delete_task` | Smazání jednoho úkolu (soft delete, kaskáda na worklogy a přílohy) |
+| `td_delete_task` | Smazání jednoho úkolu (soft delete, kaskáda na vše, co k úkolu patří: přílohy, worklogy, checklist, komentáře, štítky a odkazy) |
 | `td_list_git_events` | Git aktivita pro úkol (commits, PR) z relay serveru |
 | `td_move_task` | Přesune úkol i s podúkoly do jiného projektu, včetně přesunu mezi osobním a sdíleným. Veze s sebou worklogy, komentáře, checklist, štítky, odkazy a přílohy, kopii ověří a teprve pak smaže zdroj; co nedojelo, vypíše. |
 | `td_set_intent` | Řekne, na čem agent pracuje. Pilulka v appce to ukáže místo mechanické řádky, dokud se to nezmění. Jen v paměti sezení, do dat uživatele se nic nezapisuje. |
@@ -1425,7 +1443,7 @@ neposílá přes nešifrované `http://` jinam než na localhost. (TODO-441)
 | `td_list_shared_tasks` | Seznam úkolů ze sdíleného projektu |
 | `td_create_shared_task` | Vytvoření úkolu ve sdíleném projektu (auto-generovaný kód) |
 | `td_update_shared_task` | Aktualizace úkolu ve sdíleném projektu (všechna pole včetně recurrence, estimate, blocking) |
-| `td_delete_shared_task` | Smazání úkolu ve sdíleném projektu (soft delete, kaskáda na checklist) |
+| `td_delete_shared_task` | Smazání úkolu ve sdíleném projektu (soft delete, kaskáda na vše, co k úkolu patří: přílohy, worklogy, checklist, komentáře, štítky a odkazy) |
 | `td_update_shared_project` | Aktualizace sdíleného projektu: název, kód, barva, archivace, skrytí z filtrů, automatické schvalování členů |
 | `td_list_shared_worklogs` | Seznam worklogů úkolu ve sdíleném projektu |
 | `td_add_shared_worklog` | Přidání worklogu k úkolu ve sdíleném projektu |
@@ -1472,7 +1490,7 @@ neposílá přes nešifrované `http://` jinam než na localhost. (TODO-441)
 | `td_get_shared_task` | Detail jednoho úkolu ve sdíleném projektu (podle ID nebo kódu, s odpracovaným časem a počty checklistu a komentářů) |
 | `td_list_shared_task_tags` | Tagy úkolu ve sdíleném projektu |
 | `td_bulk_update_shared_tasks` | Hromadná úprava úkolů ve sdíleném projektu |
-| `td_bulk_delete_shared_tasks` | Hromadné smazání úkolů ve sdíleném projektu (kaskáda na checklist a komentáře) |
+| `td_bulk_delete_shared_tasks` | Hromadné smazání úkolů ve sdíleném projektu (stejná kaskáda; `cascaded` vrací počty řádků po tabulkách) |
 | `td_update_shared_worklog` | Úprava worklogu ve sdíleném projektu |
 | `td_list_shared_activity_log` | Aktivita ve sdíleném projektu (stejné filtry jako u osobní) |
 
@@ -1874,6 +1892,10 @@ Zámek je soubor `~/.todocko/todocko-<owner>.lock` vedle databáze. Drží pid,
 který ho vzal; po pádu procesu se pozná jako neaktuální a další start si ho
 vezme.
 
+Server skončí, když klient zavře stdin, jen nechá doběhnout rozdělaná volání
+(nejvýš 30 sekund). Spadlý klient žádný signál nepošle a server po něm dřív
+zůstával viset i se zámkem. (TODO-563)
+
 Samotné `process.kill(pid, 0)` na to nestačí (TODO-372). **Zombie procesem ten
 test projde**: proces, který skončil, ale rodič ho nesklidil, je pořád
 v tabulce procesů a signál 0 na něm uspěje. Zámek pak vypadá jako věčně držený
@@ -1955,6 +1977,7 @@ agent mohl do free účtu nahrát soubor, který by appka nikdy nenabídla, a
 rozesynchronizovat ho všude. (TODO-524)
 
 Když tarif nejde přečíst, tedy relay je mimo nebo pomalá, se neodmítá nic.
+Odpověď relaye bez pole `tier` se bere stejně, jako nenačtený tarif. (TODO-563)
 Nenačtený tarif není downgrade; appku to stálo to, že výpadek relaye srazil
 platící uživatele na free limity.
 

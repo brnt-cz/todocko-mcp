@@ -205,6 +205,7 @@ async function updateTaskTemplate(
   evolu: EvoluInstance,
   args: { id: string; name?: string; taskName?: string; description?: string; priority?: string; estimate?: number; projectId?: string; checklistItems?: string[]; tagIds?: string[] }
 ) {
+  await assertTierFeature("hasTaskTemplates");
   // An id nobody has is not an error for Evolu, it is an insert. (TODO-292)
   await assertRowExists(evolu, "taskTemplate", args.id, "Task template");
 

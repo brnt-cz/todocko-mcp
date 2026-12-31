@@ -43,9 +43,6 @@ const UNCHECKED: Record<string, string> = {
   // Default tags are non-fatal: the task is saved before them.
   "tools/tasks.ts:applyDefaultTags:taskTag": "non-fatal by design, see its doc comment",
   "tools/shared.ts:createSharedTask:taskTag": "non-fatal by design, inside try/catch",
-  "tools/tasks.ts:cascadeDeleteTaskChildren:worklog": "tombstones, see its doc comment",
-  "tools/tasks.ts:cascadeDeleteTaskChildren:attachment": "tombstones, see its doc comment",
-  "tools/tasks.ts:cascadeDeleteTaskChildren:taskLink": "tombstones, see its doc comment",
 };
 
 const keyOf = (s: WriteSite) => `${s.file}:${s.enclosing?.name ?? "<top level>"}:${s.table ?? "?"}`;

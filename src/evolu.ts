@@ -1617,12 +1617,15 @@ export async function refreshSharedWriteKeys(): Promise<number> {
     changed++;
 
     // The cached owner froze the old key into a plain object when it was
-    // derived, and a running registration holds that object.
-    const wasRegistered = unuseByOwnerId.has(ownerId);
-    const stale = sharedOwnersCache.get(ownerId);
-    if (stale) stopUsingSharedOwner(stale);
+    // derived, and a running registration holds that object. The registration
+    // is swapped under its users, who go on being counted.
     sharedOwnersCache.delete(ownerId);
-    if (wasRegistered) useSharedOwner(getSharedOwner(ownerId, ownerSecret));
+    const inUse = sharedOwnersInUse.get(ownerId);
+    const projectEvolu = getProjectEvolu();
+    if (inUse && projectEvolu) {
+      inUse.unuse();
+      inUse.unuse = registerSharedOwner(projectEvolu, getSharedOwner(ownerId, ownerSecret));
+    }
   }
   if (changed > 0) console.error(`Applied ${changed} rotated write keys`);
   return changed;
@@ -1670,14 +1673,18 @@ export function __setSharedWriteKeyForTests(ownerId: string, key: Uint8Array | n
  * calling the returned `UnuseOwner`, not by re-registering with an empty
  * array, which now trips the same assert.
  */
-const unuseByOwnerId = new Map<string, () => void>();
+const sharedOwnersInUse = new Map<string, { users: number; unuse: () => void }>();
 
 /**
  * Use a SharedOwner to access a project's data.
  *
- * Idempotent per owner: the tools call this on every request, and v8 keeps a
- * separate registration per call, so re-registering would leak handles and
- * transport references for the life of the process.
+ * One registration per owner, however many calls want it, because v8 keeps a
+ * separate one per `useOwner`. The calls are counted: with a plain "is it
+ * registered" the first of two parallel calls to finish took the registration
+ * away from the other, whose write then answered success and stayed on this
+ * machine until some later call opened the project again. (TODO-563)
+ *
+ * So every call here needs its `stopUsingSharedOwner`, in a `finally`.
  */
 export function useSharedOwner(sharedOwner: SharedOwner): void {
   const evolu = getProjectEvolu();
@@ -1686,28 +1693,34 @@ export function useSharedOwner(sharedOwner: SharedOwner): void {
   }
 
   const ownerId = sharedOwner.id as string;
-  if (unuseByOwnerId.has(ownerId)) return;
+  const inUse = sharedOwnersInUse.get(ownerId);
+  if (inUse) {
+    inUse.users++;
+    return;
+  }
+  sharedOwnersInUse.set(ownerId, { users: 1, unuse: registerSharedOwner(evolu, sharedOwner) });
+}
 
+function registerSharedOwner(evolu: NonNullable<ReturnType<typeof getProjectEvolu>>, sharedOwner: SharedOwner): () => void {
   // `useOwner` wants owner-scoped transports, which is also what the relay
   // authenticates on. The plain `{ type, url }` shape only type-checked while
   // the instance was `any`. (TODO-265)
   const transports = RELAY_SERVERS.map((url) =>
     createOwnerWebSocketTransport({ url, ownerId: sharedOwner.id }),
   ) as unknown as readonly [OwnerWebSocketTransport, ...OwnerWebSocketTransport[]];
-  unuseByOwnerId.set(ownerId, evolu.useOwner(sharedOwner, { transports }));
+  return evolu.useOwner(sharedOwner, { transports });
 }
 
 /**
- * Stop using a SharedOwner.
+ * Stop using a SharedOwner. The last user takes the registration away.
  *
  * The handle is dropped before it is called, because v8 asserts an
- * `UnuseOwner` runs at most once and the tools call this from `finally`
- * blocks that can run more than once for the same owner.
+ * `UnuseOwner` runs at most once.
  */
 export function stopUsingSharedOwner(sharedOwner: SharedOwner): void {
   const ownerId = sharedOwner.id as string;
-  const unuse = unuseByOwnerId.get(ownerId);
-  if (!unuse) return;
-  unuseByOwnerId.delete(ownerId);
-  unuse();
+  const inUse = sharedOwnersInUse.get(ownerId);
+  if (!inUse || --inUse.users > 0) return;
+  sharedOwnersInUse.delete(ownerId);
+  inUse.unuse();
 }

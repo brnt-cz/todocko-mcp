@@ -1,4 +1,5 @@
 import { assertTierFeature } from "./tierWarning.js";
+import { codeForRestoredTask, deleteTaskRows, readTrashState, restoreTaskRows, type WriteRow } from "./taskCascade.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString100, NonEmptyTrimmedString1000, Int } from "@evolu/common";
 import { SQLITE_TRUE, type TaskId, type TagId, type ProjectId, type UserId, type DeploymentStageId, type EvoluInstance, getSyncHealth, getAppOwnerId } from "../evolu.js";
@@ -249,7 +250,7 @@ export const taskTools: Tool[] = [
         },
         isDeleted: {
           type: "boolean",
-          description: "Soft-delete flag. Pass false to restore a previously deleted task.",
+          description: "Soft-delete flag. True moves the task to the bin with everything that belongs to it, false restores it and them; a restored task gets a new code.",
         },
       },
       required: ["id"],
@@ -744,7 +745,8 @@ async function createTask(
   // Opakování je placená funkce; úkol bez ní vznikne, jen se nebude opakovat,
   // a agent se to musí dozvědět teď, ne až uživatel čeká na další kolo.
   // (TODO-524)
-  if (args.recurrenceType && args.recurrenceType !== "none") {
+  // A copy made by td_move_task is not a new use of the feature.
+  if (args.recurrenceType && args.recurrenceType !== "none" && !args.copyOf) {
     await assertTierFeature("hasRecurringTasks");
   }
 
@@ -950,6 +952,11 @@ async function updateTask(
     moveTo?: MoveWithinInstance;
   }
 ) {
+  // Switching recurrence off stays possible on every plan. (TODO-563)
+  if (args.recurrenceType && args.recurrenceType !== "none") {
+    await assertTierFeature("hasRecurringTasks");
+  }
+
   // An id nobody has is not an error for Evolu, it is an insert. (TODO-292)
   await assertRowExists(evolu, "task", args.id, "Task");
 
@@ -1109,7 +1116,32 @@ async function updateTask(
   settleCompletedAt();
 
   const waiter = createMutationWaiter();
-  assertMutation("updateTask", evolu.update("task", updates as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
+  const store = () =>
+    assertMutation("updateTask", evolu.update("task", updates as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
+  const writeChild: WriteRow = (table, values) => {
+    evolu.update(table as "taskLink", values as any, { onSuccess: waiter.onSuccess, onError: waiter.onError });
+  };
+
+  // `isDeleted` is the bin, not just a flag: the app lists a task there by
+  // `deletedAt`, and takes and returns its rows with it. (TODO-563)
+  const trash = args.isDeleted === undefined ? null : await readTrashState({ evolu }, args.id);
+  if (trash && args.isDeleted) {
+    updates.deletedAt = trash.deletedAt ?? new Date().toISOString();
+    await deleteTaskRows({ evolu }, args.id, writeChild);
+    store();
+    if (!trash.isDeleted) logTaskDelete(evolu, args.id);
+  } else if (trash?.isDeleted) {
+    await withTaskCodeLock(`personal:${trash.projectId}`, async () => {
+      updates.deletedAt = null;
+      const code = await codeForRestoredTask({ evolu }, trash.projectId);
+      if (code) updates.title = NonEmptyTrimmedString100.orThrow(code);
+      store();
+      await waiter.waitForLocal();
+    });
+    await restoreTaskRows({ evolu }, args.id, trash.deletedAt, writeChild);
+  } else {
+    store();
+  }
 
   logTaskUpdate(evolu, args.id, oldTask, updates);
 
@@ -1119,6 +1151,7 @@ async function updateTask(
   return {
     success: true,
     message: recurrenceNote ? `Task updated successfully. ${recurrenceNote}.` : `Task updated successfully`,
+    ...(trash?.isDeleted && updates.title ? { taskCode: updates.title } : {}),
     ...(recurrenceNote ? { recurrence: recurrenceNote } : {}),
   };
 }
@@ -1394,9 +1427,10 @@ async function bulkDeleteTasks(
         continue;
       }
 
-      // Same cascade as the single delete and the app: worklogs, attachments
-      // (content kept) and task links. (TODO-206)
-      await cascadeDeleteTaskChildren(evolu, taskId);
+      // Same cascade as the single delete and the app. (TODO-206)
+      await deleteTaskRows({ evolu }, taskId, (table, values) => {
+        evolu.update(table as "taskLink", values as any, { onSuccess: waiter.onSuccess, onError: waiter.onError });
+      });
 
       evolu.update(
         "task",
@@ -1423,53 +1457,6 @@ async function bulkDeleteTasks(
   };
 }
 
-/**
- * Soft-delete a task's children: worklogs, attachments and task links.
- *
- * Mirrors the app's deleteTask cascade so a task deleted through MCP is
- * recoverable in exactly the same way as one deleted in the UI. (TODO-206)
- *
- * Child Results are deliberately not asserted: these are tombstones, the task
- * row itself is checked by the caller, and a rejected child must not turn a
- * completed delete into a reported failure. The app discards them too.
- */
-async function cascadeDeleteTaskChildren(evolu: EvoluInstance, taskId: string): Promise<void> {
-  const worklogs = await safeLoadQuery(
-    evolu,
-    evolu.createQuery((db: any) =>
-      db.selectFrom("worklog").select(["id"]).where("taskId", "=", taskId as TaskId).where("isDeleted", "is not", SQLITE_TRUE)
-    )
-  );
-  for (const w of worklogs) {
-    evolu.update("worklog", { id: (w as any).id, isDeleted: SQLITE_TRUE } as any);
-  }
-
-  // Keep `data` — the app does, so the content survives for a restore.
-  const attachments = await safeLoadQuery(
-    evolu,
-    evolu.createQuery((db: any) =>
-      db.selectFrom("attachment").select(["id"]).where("taskId", "=", taskId as TaskId).where("isDeleted", "is not", SQLITE_TRUE)
-    )
-  );
-  for (const a of attachments) {
-    evolu.update("attachment", { id: (a as any).id, isDeleted: SQLITE_TRUE } as any);
-  }
-
-  const links = await safeLoadQuery(
-    evolu,
-    evolu.createQuery((db: any) =>
-      db
-        .selectFrom("taskLink")
-        .select(["id"])
-        .where((eb: any) => eb.or([eb("sourceTaskId", "=", taskId as TaskId), eb("targetTaskId", "=", taskId as TaskId)]))
-        .where("isDeleted", "is not", SQLITE_TRUE)
-    )
-  );
-  for (const l of links) {
-    evolu.update("taskLink", { id: (l as any).id, isDeleted: SQLITE_TRUE } as any);
-  }
-}
-
 async function deleteTask(evolu: EvoluInstance, args: { id: string }) {
   if (!args.id) {
     throw new Error("id is required");
@@ -1490,15 +1477,12 @@ async function deleteTask(evolu: EvoluInstance, args: { id: string }) {
   }
   const code = (found[0] as any).title as string;
 
-  // Cascade soft-delete worklogs + attachments + task links, matching the app's
-  // deleteTask (todocko/src/composables/useDatabase.ts). Two divergences were
-  // fixed here (TODO-206):
-  //   - attachment `data` is NOT nulled: the app keeps the content so a restored
-  //     task still has its files. Nulling made deletion via MCP lose them for good.
-  //   - taskLink rows are cascaded, otherwise links point at trashed tasks.
-  await cascadeDeleteTaskChildren(evolu, args.id);
-
+  // Everything that belongs to the task goes with it, attachment content
+  // excepted, so a restored task still has its files. (TODO-206, TODO-563)
   const waiter = createMutationWaiter();
+  await deleteTaskRows({ evolu }, args.id, (table, values) => {
+    evolu.update(table as "taskLink", values as any, { onSuccess: waiter.onSuccess, onError: waiter.onError });
+  });
   assertMutation("deleteTask", evolu.update("task", { id: args.id as TaskId, isDeleted: SQLITE_TRUE, deletedAt: new Date().toISOString() } as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
   logTaskDelete(evolu, args.id);
 

@@ -344,3 +344,31 @@ describe("shared writes pass the permission gate", () => {
     expect(gateOf(gated!)).toBe("write");
   });
 });
+
+/**
+ * Registrations are counted, so an open one that is never given back keeps the
+ * project open for the life of the process. (TODO-563)
+ */
+describe("useSharedOwner is always given back", () => {
+  it("each one stands right before a try whose finally stops using the owner", () => {
+    const loose: string[] = [];
+    let seen = 0;
+    for (const { file, parsed } of sources.filter((s) => s.file.startsWith("tools/"))) {
+      walk(parsed.program, (n) => {
+        if (n.type !== "BlockStatement") return;
+        n.body.forEach((statement: Node, i: number) => {
+          const call = statement.type === "ExpressionStatement" ? statement.expression : undefined;
+          if (call?.type !== "CallExpression" || calleeName(call) !== "useSharedOwner") return;
+          seen++;
+          const next = n.body[i + 1];
+          const stops = next?.type === "TryStatement" && next.finalizer && callsIn(next.finalizer).some((c) => calleeName(c) === "stopUsingSharedOwner");
+          if (!stops) loose.push(`${file}:${parsed.source.slice(0, statement.start).split("\n").length}`);
+        });
+      });
+    }
+    expect(seen).toBeGreaterThan(50);
+    // withAllSharedOwners opens several and closes them in one finally.
+    expect(loose).toHaveLength(1);
+    expect(loose[0]).toMatch(/^tools\/shared\.ts:/);
+  });
+});

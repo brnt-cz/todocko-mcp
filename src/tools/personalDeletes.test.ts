@@ -72,6 +72,10 @@ const EXEMPT: Record<string, { why: string; proof: (d: Delete) => boolean }> = {
       saysInCode(d, "td_delete_task") &&
       saysInCode(d, "td_delete_shared_task"),
   },
+  "tools/taskCascade.ts:deleteTaskRows": {
+    why: "takes no row id: it writes only to rows it has just read, through the caller's write (TODO-563)",
+    proof: (d) => d.writes.length === 0 && callsTo(d, /^childrenOf$/).length > 0,
+  },
   "tools/userMessages.ts:deleteUserMessage": {
     why: "goes to the relay, not to Evolu, so there is no row to conjure",
     // A real request and no Evolu write; a word in a message is not enough. (TODO-534)

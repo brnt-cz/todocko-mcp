@@ -20,7 +20,7 @@
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { createOwnerSecret, ownerSecretToMnemonic } from "@evolu/common/local-first";
 import { createRandomBytes } from "@evolu/common";
 
@@ -115,6 +115,16 @@ try {
   // count tells the two apart.
   check("onSuccess fires once per mutation (Evolu 8.28 name)", Number(onSuccess) === 2, `onSuccessCount=${onSuccess}, expected 2`);
   check("no mutation was refused", Number(onError) === 0, `onErrorCount=${onError}`);
+
+  // A client that crashed sends no signal, its end of the pipe just closes.
+  // The server has to leave and give the database lock back. (TODO-563)
+  const locks = () => readdirSync(join(HOME, ".todocko")).filter((f) => f.endsWith(".lock"));
+  const held = locks().length;
+  const exited = new Promise((resolve) => child.once("exit", (code) => resolve(`exit code ${code}`)));
+  child.stdin.end();
+  const outcome = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve("still running after 5 s"), 5000))]);
+  check("the server leaves when its client is gone", outcome === "exit code 0", outcome);
+  check("and gives the database lock back", held === 1 && locks().length === 0, `${held} lock(s) before, ${locks().length} after`);
 } catch (e) {
   check("probe ran to the end", false, String(e));
 } finally {

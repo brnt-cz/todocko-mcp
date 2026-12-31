@@ -2,30 +2,19 @@ import { relayHttpBase } from "./pure.js";
 import { SQLITE_TRUE, getAppOwnerId, type EvoluInstance } from "../evolu.js";
 import { queryRows, FREE_TIER_LIMITS, freeTierWarning, tierFeatureRefusal, type TierFeature } from "./pure.js";
 
-
-
 /** Same reverse-proxy rule as systemNotifications.ts: no container ports. */
 function baseUrl(): string {
   return relayHttpBase(process.env.TODOCKO_RELAY_URL);
 }
 
 /**
- * Is this owner on the free plan?
- *
- * `null` means "do not know" and callers must then stay silent. That is the whole
- * contract: a warning that fires because the relay was unreachable is worse than
- * no warning, and reading an absent tier as free is exactly the bug that once
- * capped paying users at free limits in the app (TODO-193).
- *
- * A successful response with `tier: null` DOES mean free — that is how a genuinely
- * free owner is reported, matching getTierLimits() in the app.
- */
-/**
  * The owner's plan, or "not known". (TODO-524)
  *
  * `known: false` is the relay being unreachable or slow, and callers must
- * then do nothing: an unread tier is not a downgrade (app TODO-193). A
- * successful answer carrying `tier: null` is a genuinely free owner.
+ * then do nothing: an unread tier is not a downgrade (app TODO-193), and a
+ * warning that fires because the relay was unreachable is worse than none. A
+ * successful answer carrying `tier: null` is a genuinely free owner; one
+ * without the field at all says nothing about the plan. (TODO-563)
  */
 export async function readOwnerTier(
   evolu: EvoluInstance,
@@ -67,28 +56,10 @@ async function fetchTier(ownerId: string): Promise<{ known: boolean; tier: strin
     signal: AbortSignal.timeout(3000),
   });
   if (!response.ok) return { known: false, tier: null };
-  const body = (await response.json()) as { tier?: string | null };
-  return { known: true, tier: body.tier ?? null };
-}
-
-async function isFreeOwner(evolu: EvoluInstance): Promise<boolean | null> {
-  try {
-    const owner = await Promise.race([
-      Promise.resolve(evolu.appOwner),
-      new Promise<null>((res) => setTimeout(() => res(null), 2000)),
-    ]);
-    const ownerId = (owner as { id?: string } | null)?.id;
-    if (!ownerId) return null;
-
-    const response = await fetch(`${baseUrl()}/api/owner-tier/${ownerId}`, {
-      signal: AbortSignal.timeout(3000),
-    });
-    if (!response.ok) return null;
-    const body = (await response.json()) as { tier?: string | null };
-    return body.tier == null || body.tier === "free";
-  } catch {
-    return null;
-  }
+  const body = (await response.json()) as { tier?: unknown } | null;
+  const tier = body?.tier;
+  if (tier !== null && typeof tier !== "string") return { known: false, tier: null };
+  return { known: true, tier };
 }
 
 /**
@@ -102,7 +73,8 @@ export async function freeTierNote(
   kind: "project" | "task",
 ): Promise<string> {
   try {
-    if ((await isFreeOwner(evolu)) !== true) return "";
+    const { known, tier } = await readOwnerTier(evolu);
+    if (!known || (tier !== null && tier !== "free")) return "";
 
     if (kind === "project") {
       // Non-archived, like activeOwnProjectsCount in the app's ProjectsView.

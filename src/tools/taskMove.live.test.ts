@@ -20,7 +20,7 @@ beforeAll(async () => {
   to = (await env.call("td_create_project", { name: "To", code: "TOP" })).projectId;
   shared = await env.createSharedProject("Shared", "SHR");
 }, 60_000);
-afterAll(() => env.close());
+afterAll(() => env?.close());
 beforeEach(() => {
   env.setTier({ tier: "pro" });
   env.setOnline(true);
