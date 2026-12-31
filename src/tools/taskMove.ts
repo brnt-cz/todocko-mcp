@@ -9,7 +9,7 @@
  * comments and checklist on the way.
  *
  * Only the decision lives here. Carrying the rows across instances is the
- * other half and is not built yet; see the note on `moveRefusalMessage`.
+ * other half, in `taskMoveTool.ts`.
  */
 
 /** Permission levels, same strings as the app's `Permission`. */
@@ -124,15 +124,7 @@ export function assigneeAfterMove(
   return (context.targetMemberIds ?? []).includes(candidate) ? candidate : null;
 }
 
-/**
- * What to tell the caller instead of moving.
- *
- * A refusal says which rule it broke. The last case is not a rule but
- * missing work: carrying a task and its worklogs, attachments, comments and
- * checklist into another instance is the other half of TODO-525, and it
- * waits on TODO-516, because the delete cascades it would build on differ
- * between the two instances today.
- */
+/** What to tell the caller instead of moving: which rule the move breaks. */
 export function moveRefusalMessage(reason: MoveRefusal): string {
   switch (reason) {
     case "same-project":
@@ -143,10 +135,3 @@ export function moveRefusalMessage(reason: MoveRefusal): string {
       return "You do not have write access to the target project.";
   }
 }
-
-/** The message for a move that is allowed but not implemented here yet. */
-export const CROSS_INSTANCE_NOT_SUPPORTED =
-  "Moving a task between a personal and a shared project, or between two shared projects, " +
-  "is not supported by this server yet: it would have to carry the task's worklogs, " +
-  "attachments, comments and checklist across, and dropping them silently is worse than " +
-  "refusing. Do it in the app, which has supported it since TODO-483.";

@@ -444,12 +444,12 @@ async function updateSharedProjectDoc(
   }
   const owner = await resolveSharedOwner(args, "write");
   useSharedOwner(owner);
-  // Scoped by owner, and checked before the write. v8's update() writes with
-  // `on conflict do update`, so an id from another project would not fail, it
-  // would insert a new row into this one. Same guard as updateSharedTask.
-  // (TODO-299, TODO-292)
-  await assertRowExists(projectEvolu, "projectNote", args.id, "Document page", owner.id as string);
   try {
+    // Scoped by owner, and checked before the write. v8's update() writes with
+    // `on conflict do update`, so an id from another project would not fail, it
+    // would insert a new row into this one. Same guard as updateSharedTask.
+    // (TODO-299, TODO-292)
+    await assertRowExists(projectEvolu, "projectNote", args.id, "Document page", owner.id as string);
     const updates: Record<string, unknown> = { id: args.id as ProjectNoteId };
     if (args.title !== undefined) updates.title = NonEmptyTrimmedString100.orThrow(args.title);
     if (args.content !== undefined) updates.content = args.content ? RichTextString.orThrow(args.content) : null;
@@ -482,12 +482,12 @@ async function deleteSharedProjectDoc(
   }
   const owner = await resolveSharedOwner(args, "write");
   useSharedOwner(owner);
-  // Scoped by owner, and checked before the write. v8's update() writes with
-  // `on conflict do update`, so an id from another project would not fail, it
-  // would insert a new row into this one. Same guard as updateSharedTask.
-  // (TODO-299, TODO-292)
-  await assertRowExists(projectEvolu, "projectNote", args.id, "Document page", owner.id as string);
   try {
+    // Scoped by owner, and checked before the write. v8's update() writes with
+    // `on conflict do update`, so an id from another project would not fail, it
+    // would insert a new row into this one. Same guard as updateSharedTask.
+    // (TODO-299, TODO-292)
+    await assertRowExists(projectEvolu, "projectNote", args.id, "Document page", owner.id as string);
     const waiter = createMutationWaiter();
     projectEvolu.update("projectNote", { id: args.id as ProjectNoteId, isDeleted: SQLITE_TRUE } as any, { owner: owner, onSuccess: waiter.onSuccess, onError: waiter.onError });
     await waiter.waitForSync();

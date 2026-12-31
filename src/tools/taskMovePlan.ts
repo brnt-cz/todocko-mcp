@@ -16,6 +16,8 @@ export interface LinkRow {
   id: string;
   sourceTaskId: string;
   targetTaskId: string;
+  /** Carried along, so a move does not turn a mention into a blocker. */
+  linkType: string;
 }
 
 /**
@@ -75,13 +77,58 @@ export function partitionLinks(links: readonly LinkRow[], movingIds: readonly st
   return { carried, dropped };
 }
 
+/** What one task holds besides its own row. The keys are what gets compared. */
+export interface TaskContent {
+  worklogs: Record<string, unknown>[];
+  comments: Record<string, unknown>[];
+  checklist: Record<string, unknown>[];
+  attachments: Record<string, unknown>[];
+  tags: string[];
+}
+
+/**
+ * What the original has and the copy does not, in words. (TODO-553)
+ *
+ * Compared as multisets: two identical worklogs are two worklogs, and one of
+ * them missing is lost time. More in the copy than in the original is fine,
+ * for example a tag somebody has added meanwhile.
+ */
+export function missingFromCopy(
+  original: TaskContent & { fields: Record<string, unknown> },
+  copy: TaskContent & { fields: Record<string, unknown> },
+): string[] {
+  const missing: string[] = [];
+  for (const [field, value] of Object.entries(original.fields)) {
+    if (String(copy.fields[field]) !== String(value)) missing.push(field);
+  }
+  for (const kind of ["worklogs", "comments", "checklist", "attachments", "tags"] as const) {
+    const left = copy[kind].map((item) => JSON.stringify(item));
+    let count = 0;
+    for (const item of original[kind]) {
+      const at = left.indexOf(JSON.stringify(item));
+      if (at < 0) count++;
+      else left.splice(at, 1);
+    }
+    if (count > 0) missing.push(`${count} of ${original[kind].length} ${kind}`);
+  }
+  return missing;
+}
+
 export interface MoveLosses {
   /** Odkazy ven z podstromu. */
   droppedLinks: number;
-  /** Přílohy, jejichž obsah už neexistuje (koš ho po týdnu uvolňuje). */
+  /** Zero-byte attachments. One with content that cannot be read stops the move. */
   droppedEmptyAttachments: number;
   /** Přiřazení, které v cíli nemá protějšek. */
   droppedAssignees: number;
+  /** Worklogs and comments that lose their author, as in the app. */
+  droppedAuthors: number;
+  /** A deployment stage belongs to its project. */
+  droppedDeploymentStages: number;
+  /** Names of tags the target would not take. */
+  droppedTags: string[];
+  /** The moved task was a subtask and its parent stays. */
+  detachedFromParent: boolean;
   /** Zmínky se do sdílené instance nepřenášejí vůbec. */
   mentionsNotCarried: boolean;
 }
@@ -90,8 +137,12 @@ export interface MoveLosses {
 export function describeLosses(losses: MoveLosses): string {
   const parts: string[] = [];
   if (losses.droppedLinks > 0) parts.push(`${losses.droppedLinks} task link(s) pointing outside the moved subtree`);
-  if (losses.droppedEmptyAttachments > 0) parts.push(`${losses.droppedEmptyAttachments} attachment(s) whose content was already released`);
+  if (losses.droppedEmptyAttachments > 0) parts.push(`${losses.droppedEmptyAttachments} empty attachment(s)`);
   if (losses.droppedAssignees > 0) parts.push(`${losses.droppedAssignees} assignee(s) with no counterpart in the target`);
+  if (losses.droppedAuthors > 0) parts.push(`the author of ${losses.droppedAuthors} worklog(s) and comment(s)`);
+  if (losses.droppedDeploymentStages > 0) parts.push(`${losses.droppedDeploymentStages} deployment stage(s), which belong to the source project`);
+  if (losses.droppedTags.length > 0) parts.push(`tag(s) the target did not accept: ${[...new Set(losses.droppedTags)].join(", ")}`);
+  if (losses.detachedFromParent) parts.push("the parent task, which stays in the source project");
   if (losses.mentionsNotCarried) parts.push("mentions, which do not exist in a shared project");
   if (parts.length === 0) return "";
   return `Not carried over: ${parts.join("; ")}.`;

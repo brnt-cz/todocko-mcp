@@ -137,18 +137,24 @@ export interface MemberState {
  *   over, which is a no-op until the first rotation. With `projectRef.writeKey`
  *   still null the member derives the right key themselves, so it is allowed.
  *
- * Also the app's rule that only the owner may block another admin.
+ * Also the app's rule that only the owner may block another admin, and no
+ * change at all to a member the owner blocked: the block is held by the
+ * owner's own record, so the shared row alone would let them in only on
+ * paper. (app TODO-558)
  */
 export function memberChangeRefusal(
   before: MemberState,
   change: MemberState,
-  context: { actorIsOwner: boolean; hasRotatedWriteKey: boolean },
+  context: { actorIsOwner: boolean; hasRotatedWriteKey: boolean; blockedByOwner?: boolean },
 ): string | null {
   if (change.permission !== undefined && !(String(change.permission) in RANK)) {
     return `Unknown permission "${change.permission}"; use admin, write or read.`;
   }
   if (!context.actorIsOwner && canAdmin(before.permission) && change.isBlocked === true) {
     return "Only the project owner can block an admin.";
+  }
+  if (context.blockedByOwner) {
+    return "You blocked this member in the Todocko app, and only the app can lift that; unblock them there first.";
   }
   const after: MemberState = {
     permission: change.permission !== undefined ? change.permission : before.permission,

@@ -1,3 +1,4 @@
+import { localDay } from "../utils/localDay.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { joinChunks, splitIntoChunks } from "./attachmentChunks.js";
 import { onMarkedDone, applyDoneOutcome } from "../utils/recurrenceTransition.js";
@@ -31,11 +32,12 @@ import {
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { basename, dirname } from "path";
 import { lookup } from "mime-types";
-import { safeLoadQuery, effectiveCreatedAt, resolveCompletedAt, type SharedProjectRefLite } from "./pure.js";
+import { safeLoadQuery, effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance, type SharedProjectRefLite, assertValidParent, assertWorklogDuration } from "./pure.js";
 import { resolveSharedOwner, loadSharedProjectRef, logSharedActivity, logSharedTaskChanges, logSharedProjectChanges, OWNER_SECRET_DESCRIPTION } from "./sharedAccess.js";
 import { loadOwnerSideRecords, recordMemberGrant } from "./ownerGrants.js";
 import { resolveVerifiedPermission, effectivePermission } from "../memberVerification.js";
-import { readAccountTier } from "./tierWarning.js";
+import { assertTierFeature, readAccountTier } from "./tierWarning.js";
+import { codeForRestoredTask, deleteTaskRows, readTrashState, restoreTaskRows, type WriteRow } from "./taskCascade.js";
 import { tierAttachmentRefusal, tierFeatureRefusal, type TierFeature } from "./pure.js";
 import { createMutationWaiter, assertMutation, assertMaxLength, RichTextString, MAX_RICH_TEXT_LENGTH, resolveDownloadPath, resolveUploadPath, assertAttachmentSize, topPositionForNewTask, defaultTagIdsForProject, assertRowExists, assertValidProjectCode, nextTaskCode, assertTaskCodeForProject, withTaskCodeLock, pickSharedProjectRow } from "./helpers.js";
 
@@ -295,7 +297,7 @@ export const sharedTools: Tool[] = [
         },
         isDeleted: {
           type: "boolean",
-          description: "Soft-delete flag. Pass false to restore a task from the bin.",
+          description: "Soft-delete flag. True moves the task to the bin with everything that belongs to it, false restores it and them; a restored task gets a new code.",
         },
       },
       required: ["sharedOwnerId", "id"],
@@ -326,6 +328,14 @@ export const sharedTools: Tool[] = [
         sprintNumber: { type: "number", description: "Sprint number" },
         parentTaskId: { type: "string", description: "Parent task ID to create this as a sub-task" },
         code: { type: "string", description: "Override auto-generated task code (e.g., 'PROJ-12'). Must match the project code format." },
+        isBlocked: {
+          type: "boolean",
+          description: "Set blocked status",
+        },
+        blockedReason: {
+          type: "string",
+          description: "Reason for being blocked",
+        },
         completedAt: { type: "string", description: "ISO timestamp for when the task was completed (only meaningful when status='done')" },
       },
       required: ["sharedOwnerId", "projectId"],
@@ -1305,9 +1315,8 @@ async function listSharedTasks(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) => {
       let q = db
         .selectFrom("task")
@@ -1411,9 +1420,8 @@ async function listSharedDeploymentStages(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("deploymentStage")
@@ -1492,8 +1500,13 @@ async function updateSharedTask(
     parentTaskId?: string | null;
     completedAt?: string | null;
     isDeleted?: boolean;
+    moveTo?: MoveWithinInstance;
   }
 ) {
+  // Switching recurrence off stays possible on every plan. (TODO-563)
+  if (args.recurrenceType && args.recurrenceType !== "none") {
+    await assertTierFeature("hasRecurringTasks");
+  }
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) {
     throw new Error("Project Evolu not initialized");
@@ -1501,19 +1514,24 @@ async function updateSharedTask(
 
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  // Scoped by owner, not just id: shared data for every project lives in one
-  // instance, and an unknown id would be an insert, not an error. (TODO-292)
-  await assertRowExists(projectEvolu, "task", args.id, "Task", sharedOwner.id as string);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
-  // Clear, actionable errors before the opaque Evolu orThrow (TODO-181)
-  assertMaxLength(args.description, MAX_RICH_TEXT_LENGTH, "description");
-
   try {
+    // Scoped by owner, not just id: shared data for every project lives in one
+    // instance, and an unknown id would be an insert, not an error. (TODO-292)
+    await assertRowExists(projectEvolu, "task", args.id, "Task", sharedOwner.id as string);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (args.assigneeId) await assertAssignable(projectEvolu, sharedOwner.id as string, args.assigneeId);
+    if (args.parentTaskId) await assertValidParent(projectEvolu, args.parentTaskId, args.id, sharedOwner.id as string);
+
+    // Clear, actionable errors before the opaque Evolu orThrow (TODO-181)
+    assertMaxLength(args.description, MAX_RICH_TEXT_LENGTH, "description");
     const updates: Record<string, unknown> = {
       id: args.id as TaskId,
     };
 
+    if (args.moveTo) {
+      updates.projectId = args.moveTo.projectId as ProjectId;
+      if (args.moveTo.title) updates.title = NonEmptyTrimmedString100.orThrow(args.moveTo.title);
+    }
     if (args.name !== undefined) {
       updates.name = args.name ? NonEmptyTrimmedString100.orThrow(args.name) : null;
     }
@@ -1561,7 +1579,7 @@ async function updateSharedTask(
       updates.recurrenceEndDate = args.recurrenceEndDate || null;
     }
     if (args.recurrenceDay !== undefined) {
-      updates.recurrenceDay = args.recurrenceDay || null;
+      updates.recurrenceDay = recurrenceDayValue(args.recurrenceDay);
     }
     if (args.sprintNumber !== undefined) {
       updates.sprintNumber = args.sprintNumber ? Int.orThrow(args.sprintNumber) : null;
@@ -1601,13 +1619,39 @@ async function updateSharedTask(
     if (settledCompletedAt !== undefined) updates.completedAt = settledCompletedAt;
 
     const waiter = createMutationWaiter();
-    assertMutation("updateSharedTask", projectEvolu.update("task", updates as any, { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }));
+    const store = () =>
+      assertMutation("updateSharedTask", projectEvolu.update("task", updates as any, { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }));
+    const writeChild: WriteRow = (table, values) => {
+      projectEvolu.update(table as "taskLink", values as any, { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError });
+    };
+
+    // The bin, same as td_update_task. (TODO-563)
+    const place = { evolu: projectEvolu, ownerId: sharedOwner.id as string };
+    const trash = args.isDeleted === undefined ? null : await readTrashState(place, args.id);
+    if (trash && args.isDeleted) {
+      updates.deletedAt = trash.deletedAt ?? new Date().toISOString();
+      await deleteTaskRows(place, args.id, writeChild);
+      store();
+      if (!trash.isDeleted) logSharedActivity(sharedOwner, { taskId: args.id, action: "deleted", entityType: "task" });
+    } else if (trash?.isDeleted) {
+      await withTaskCodeLock(`shared:${sharedOwner.id as string}:${trash.projectId}`, async () => {
+        updates.deletedAt = null;
+        const code = await codeForRestoredTask(place, trash.projectId);
+        if (code) updates.title = NonEmptyTrimmedString100.orThrow(code);
+        store();
+        await waiter.waitForLocal();
+      });
+      await restoreTaskRows(place, args.id, trash.deletedAt, writeChild);
+    } else {
+      store();
+    }
     logSharedTaskChanges(sharedOwner, args.id, oldTask, updates);
     await waiter.waitForSync();
 
     return {
       success: true,
       ...(recurrenceNote ? { recurrence: recurrenceNote } : {}),
+      ...(trash?.isDeleted && updates.title ? { taskCode: updates.title } : {}),
       message: recurrenceNote ? `Shared task updated successfully. ${recurrenceNote}.` : "Shared task updated successfully",
     };
   } finally {
@@ -1637,8 +1681,15 @@ async function createSharedTask(
     parentTaskId?: string;
     code?: string;
     completedAt?: string;
+    isBlocked?: boolean;
+    blockedReason?: string;
+    copyOf?: CopiedTask;
   }
 ) {
+  // A copy made by td_move_task is not a new use of the feature. (TODO-563)
+  if (args.recurrenceType && args.recurrenceType !== "none" && !args.copyOf) {
+    await assertTierFeature("hasRecurringTasks");
+  }
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) {
     throw new Error("Project Evolu not initialized");
@@ -1646,12 +1697,12 @@ async function createSharedTask(
 
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
-  // Clear, actionable error before the opaque Evolu orThrow (TODO-181)
-  assertMaxLength(args.description, MAX_RICH_TEXT_LENGTH, "description");
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+
+    // Clear, actionable error before the opaque Evolu orThrow (TODO-181)
+    assertMaxLength(args.description, MAX_RICH_TEXT_LENGTH, "description");
+    assertMaxLength(args.blockedReason, 1000, "blockedReason");
     // Resolve the project (scoped to this shared owner) to derive the task code.
     const projectQuery = projectEvolu.createQuery((db: any) =>
       db
@@ -1671,6 +1722,9 @@ async function createSharedTask(
     // calls arriving together would otherwise read the same highest code and
     // both hand out the next one. Released once the insert is applied
     // locally, so the next caller's read sees it. (TODO-434)
+    if (args.assigneeId && !args.copyOf) await assertAssignable(projectEvolu, sharedOwner.id as string, args.assigneeId);
+    if (args.parentTaskId) await assertValidParent(projectEvolu, args.parentTaskId, undefined, sharedOwner.id as string);
+
     const created = await withTaskCodeLock(`shared:${sharedOwner.id as string}:${project.id as string}`, async () => {
       // Existing tasks of THIS owner (for code numbering + max position).
       // Exclude soft-deleted tasks so the code counter matches the app and does
@@ -1727,10 +1781,11 @@ async function createSharedTask(
           scheduledDate: args.scheduledDate || null,
           assigneeId: args.assigneeId ? (args.assigneeId as UserId) : null,
           estimate: args.estimate ? Int.orThrow(args.estimate) : null,
-          position: Int.orThrow(topPositionForNewTask(minPosition)),
+          position: Int.orThrow(args.copyOf ? args.copyOf.position : topPositionForNewTask(minPosition)),
           isOnProduction: args.isOnProduction ? SQLITE_TRUE : null,
-          isBlocked: null,
-          blockedReason: null,
+          isBlocked: args.isBlocked ? SQLITE_TRUE : null,
+          blockedReason: args.blockedReason ? NonEmptyTrimmedString1000.orThrow(args.blockedReason) : null,
+          ...(args.copyOf?.createdAt ? { originalCreatedAt: args.copyOf.createdAt } : {}),
           // Was hardcoded null, so a task could not be created already done with
           // its real completion time, which an import or a backfill needs.
           // (TODO-302)
@@ -1738,7 +1793,7 @@ async function createSharedTask(
           recurrenceType: args.recurrenceType || null,
           recurrenceInterval: args.recurrenceInterval ? Int.orThrow(args.recurrenceInterval) : null,
           recurrenceEndDate: args.recurrenceEndDate || null,
-          recurrenceDay: args.recurrenceDay || null,
+          recurrenceDay: recurrenceDayValue(args.recurrenceDay),
           sprintNumber: args.sprintNumber ? Int.orThrow(args.sprintNumber) : null,
           ...(args.parentTaskId ? { parentTaskId: args.parentTaskId as TaskId } : {}),
         } as any,
@@ -1756,8 +1811,9 @@ async function createSharedTask(
       // The project's default tags, same as the app pre-ticks them in its form and
       // as td_create_task applies them for own projects (TODO-239). Non-fatal: the
       // task is already saved, so a failure here is reported, not thrown.
+      // A copy (td_move_task) carries its own tags instead.
       const appliedTags: string[] = [];
-      try {
+      if (!args.copyOf) try {
         const tagsQuery = projectEvolu.createQuery((db: any) =>
           db
             .selectFrom("tag")
@@ -1826,9 +1882,8 @@ async function deleteSharedTask(
 
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -1839,43 +1894,11 @@ async function deleteSharedTask(
     // reported, not swallowed while the tool answers success. (TODO-534)
     const waiter = createMutationWaiter();
 
-    // Cascade: soft-delete the task's checklist items (matches the app).
-    const ciQuery = projectEvolu.createQuery((db: any) =>
-      db
-        .selectFrom("checklistItem")
-        .select(["id", "ownerId"])
-        .where("taskId", "=", args.id as TaskId)
-        .where("isDeleted", "is not", SQLITE_TRUE)
-    );
-    const items = ((await projectEvolu.loadQuery(ciQuery)) as any[]).filter(
-      (c) => (c.ownerId as string) === (sharedOwner.id as string)
-    );
-    for (const it of items) {
-      assertMutation("deleteSharedTask", projectEvolu.update(
-        "checklistItem",
-        { id: it.id, isDeleted: SQLITE_TRUE } as any,
-        { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
-      ));
-    }
-
-    // Cascade: soft-delete the task's comments (matches the app).
-    const commentQuery = projectEvolu.createQuery((db: any) =>
-      db
-        .selectFrom("taskComment")
-        .select(["id", "ownerId"])
-        .where("taskId", "=", args.id as TaskId)
-        .where("isDeleted", "is not", SQLITE_TRUE)
-    );
-    const comments = ((await projectEvolu.loadQuery(commentQuery)) as any[]).filter(
-      (c) => (c.ownerId as string) === (sharedOwner.id as string)
-    );
-    for (const c of comments) {
-      assertMutation("deleteSharedTask", projectEvolu.update(
-        "taskComment",
-        { id: c.id, isDeleted: SQLITE_TRUE } as any,
-        { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
-      ));
-    }
+    // Everything that belongs to the task goes with it, as in the app. Its
+    // worklogs used to stay and count in every report. (TODO-563)
+    const cascaded = await deleteTaskRows({ evolu: projectEvolu, ownerId: sharedOwner.id as string }, args.id, (table, values) => {
+      projectEvolu.update(table as "taskLink", values as any, { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError });
+    });
 
     assertMutation("deleteSharedTask", projectEvolu.update(
       "task",
@@ -1894,7 +1917,8 @@ async function deleteSharedTask(
 
     return {
       success: true,
-      message: `Shared task deleted successfully (cascaded ${items.length} checklist item(s), ${comments.length} comment(s))`,
+      cascaded,
+      message: "Shared task deleted successfully",
     };
   } finally {
     stopUsingSharedOwner(sharedOwner);
@@ -1908,8 +1932,8 @@ async function listSharedWorklogs(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("worklog")
@@ -1944,15 +1968,18 @@ async function addSharedWorklog(
     durationMinutes: number;
     description?: string;
     loggedAt?: string;
-    userId?: string;
+    userId?: string | null;
+    /** From td_move_task: the row is a copy, kept as it was. */
+    copied?: boolean;
   }
 ) {
+  if (!args.copied) assertWorklogDuration(args.durationMinutes);
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Verify the task exists in this shared project (avoid orphan worklogs).
     const taskQuery = projectEvolu.createQuery((db: any) =>
       db.selectFrom("task").select(["id", "ownerId"]).where("id", "=", args.taskId as TaskId).where("isDeleted", "is not", SQLITE_TRUE).limit(1)
@@ -1970,10 +1997,10 @@ async function addSharedWorklog(
       // through an agent used to show up with no author while everything
       // around it had one, and ownerIdentityRepair cannot mend a null.
       // (TODO-524)
-        userId: (args.userId ?? getAppOwnerId()) as UserId | null,
+        userId: (args.userId === undefined ? getAppOwnerId() : args.userId) as UserId | null,
         durationMinutes: Int.orThrow(args.durationMinutes),
         description: args.description ? NonEmptyTrimmedString1000.orThrow(args.description) : null,
-        loggedAt: args.loggedAt || new Date().toISOString().split("T")[0],
+        loggedAt: args.loggedAt || localDay(),
       },
       { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
     );
@@ -1997,8 +2024,8 @@ async function deleteSharedWorklog(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -2019,8 +2046,8 @@ async function listSharedChecklistItems(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("checklistItem")
@@ -2054,13 +2081,13 @@ async function createSharedChecklistItem(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  // Scoped by owner and excluding the bin: the shared instance holds every
-  // project's rows, so an id alone would also match a task in someone else's
-  // project. td_add_shared_worklog has checked this all along, these two did
-  // not. (TODO-300)
-  await assertRowExists(projectEvolu, "task", args.taskId, "Task", sharedOwner.id as string, true);
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Scoped by owner and excluding the bin: the shared instance holds every
+    // project's rows, so an id alone would also match a task in someone else's
+    // project. td_add_shared_worklog has checked this all along, these two did
+    // not. (TODO-300)
+    await assertRowExists(projectEvolu, "task", args.taskId, "Task", sharedOwner.id as string, true);
     let position: number;
     if (args.position !== undefined) {
       position = args.position;
@@ -2101,11 +2128,11 @@ async function updateSharedChecklistItem(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  // Scoped by owner, not just id: shared data for every project lives in one
-  // instance, and an unknown id would be an insert, not an error. (TODO-292)
-  await assertRowExists(projectEvolu, "checklistItem", args.id, "Checklist item", sharedOwner.id as string);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    // Scoped by owner, not just id: shared data for every project lives in one
+    // instance, and an unknown id would be an insert, not an error. (TODO-292)
+    await assertRowExists(projectEvolu, "checklistItem", args.id, "Checklist item", sharedOwner.id as string);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const updates: Record<string, unknown> = { id: args.id as ChecklistItemId };
     if (args.title !== undefined) updates.title = NonEmptyTrimmedString1000.orThrow(args.title);
     if (args.isChecked !== undefined) updates.isChecked = args.isChecked ? SQLITE_TRUE : null;
@@ -2140,8 +2167,8 @@ async function deleteSharedChecklistItem(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -2162,8 +2189,8 @@ async function listSharedTaskComments(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("taskComment")
@@ -2192,19 +2219,19 @@ async function listSharedTaskComments(
 }
 
 async function createSharedTaskComment(
-  args: { sharedOwnerId: string; ownerSecret?: string; taskId: string; content: string; userId?: string }
+  args: { sharedOwnerId: string; ownerSecret?: string; taskId: string; content: string; userId?: string | null }
 ) {
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  // Scoped by owner and excluding the bin: the shared instance holds every
-  // project's rows, so an id alone would also match a task in someone else's
-  // project. td_add_shared_worklog has checked this all along, these two did
-  // not. (TODO-300)
-  await assertRowExists(projectEvolu, "task", args.taskId, "Task", sharedOwner.id as string, true);
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Scoped by owner and excluding the bin: the shared instance holds every
+    // project's rows, so an id alone would also match a task in someone else's
+    // project. td_add_shared_worklog has checked this all along, these two did
+    // not. (TODO-300)
+    await assertRowExists(projectEvolu, "task", args.taskId, "Task", sharedOwner.id as string, true);
     const waiter = createMutationWaiter();
     const result = projectEvolu.insert(
       "taskComment",
@@ -2215,7 +2242,7 @@ async function createSharedTaskComment(
       // through an agent used to show up with no author while everything
       // around it had one, and ownerIdentityRepair cannot mend a null.
       // (TODO-524)
-        userId: (args.userId ?? getAppOwnerId()) as UserId | null,
+        userId: (args.userId === undefined ? getAppOwnerId() : args.userId) as UserId | null,
         content: EvoluString.orThrow(args.content),
       },
       { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }
@@ -2235,11 +2262,11 @@ async function updateSharedTaskComment(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  // Scoped by owner, not just id: shared data for every project lives in one
-  // instance, and an unknown id would be an insert, not an error. (TODO-292)
-  await assertRowExists(projectEvolu, "taskComment", args.id, "Comment", sharedOwner.id as string);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    // Scoped by owner, not just id: shared data for every project lives in one
+    // instance, and an unknown id would be an insert, not an error. (TODO-292)
+    await assertRowExists(projectEvolu, "taskComment", args.id, "Comment", sharedOwner.id as string);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const waiter = createMutationWaiter();
     assertMutation("updateSharedTaskComment", projectEvolu.update(
       "taskComment",
@@ -2260,8 +2287,8 @@ async function deleteSharedTaskComment(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -2285,6 +2312,7 @@ async function createSharedDeploymentStage(
     position?: number;
   }
 ) {
+  await assertTierFeature("hasDeploymentStages");
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) {
     throw new Error("Project Evolu not initialized");
@@ -2292,9 +2320,8 @@ async function createSharedDeploymentStage(
 
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const waiter = createMutationWaiter();
     const result = projectEvolu.insert("deploymentStage", {
       projectId: args.projectId as ProjectId,
@@ -2329,9 +2356,8 @@ async function listSharedRepositoryLinks(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("repositoryLink")
@@ -2399,9 +2425,8 @@ async function createSharedRepositoryLink(
 
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const posQuery = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("repositoryLink")
@@ -2443,11 +2468,11 @@ async function updateSharedRepositoryLink(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  // Scoped by owner, not just id: shared data for every project lives in one
-  // instance, and an unknown id would be an insert, not an error. (TODO-292)
-  await assertRowExists(projectEvolu, "repositoryLink", args.id, "Repository link", sharedOwner.id as string);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    // Scoped by owner, not just id: shared data for every project lives in one
+    // instance, and an unknown id would be an insert, not an error. (TODO-292)
+    await assertRowExists(projectEvolu, "repositoryLink", args.id, "Repository link", sharedOwner.id as string);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const updates: Record<string, unknown> = { id: args.id as RepositoryLinkId };
     if (args.type !== undefined) updates.type = args.type;
     if (args.url !== undefined) updates.url = NonEmptyTrimmedString1000.orThrow(args.url);
@@ -2470,8 +2495,8 @@ async function deleteSharedRepositoryLink(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -2490,15 +2515,16 @@ async function deleteSharedRepositoryLink(
 async function updateSharedDeploymentStage(
   args: { sharedOwnerId: string; ownerSecret?: string; id: string; name?: string; color?: string; position?: number }
 ) {
+  await assertTierFeature("hasDeploymentStages");
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  // Scoped by owner, not just id: shared data for every project lives in one
-  // instance, and an unknown id would be an insert, not an error. (TODO-292)
-  await assertRowExists(projectEvolu, "deploymentStage", args.id, "Deployment stage", sharedOwner.id as string);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    // Scoped by owner, not just id: shared data for every project lives in one
+    // instance, and an unknown id would be an insert, not an error. (TODO-292)
+    await assertRowExists(projectEvolu, "deploymentStage", args.id, "Deployment stage", sharedOwner.id as string);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const updates: Record<string, unknown> = { id: args.id as DeploymentStageId };
     if (args.name !== undefined) updates.name = NonEmptyTrimmedString100.orThrow(args.name);
     if (args.color !== undefined) updates.color = args.color;
@@ -2520,8 +2546,8 @@ async function listSharedTags(args: { sharedOwnerId: string; ownerSecret?: strin
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("tag")
@@ -2559,12 +2585,13 @@ async function listSharedTags(args: { sharedOwnerId: string; ownerSecret?: strin
 async function createSharedTag(
   args: { sharedOwnerId: string; ownerSecret?: string; projectId: string; name: string; color?: string; isDefault?: boolean }
 ) {
+  await assertTierFeature("hasTags");
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const waiter = createMutationWaiter();
     const result = projectEvolu.insert("tag", {
       projectId: args.projectId as ProjectId,
@@ -2583,15 +2610,16 @@ async function createSharedTag(
 async function updateSharedTag(
   args: { sharedOwnerId: string; ownerSecret?: string; id: string; name?: string; color?: string; isDefault?: boolean }
 ) {
+  await assertTierFeature("hasTags");
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  // Scoped by owner, not just id: shared data for every project lives in one
-  // instance, and an unknown id would be an insert, not an error. (TODO-292)
-  await assertRowExists(projectEvolu, "tag", args.id, "Tag", sharedOwner.id as string);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    // Scoped by owner, not just id: shared data for every project lives in one
+    // instance, and an unknown id would be an insert, not an error. (TODO-292)
+    await assertRowExists(projectEvolu, "tag", args.id, "Tag", sharedOwner.id as string);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const updates: Record<string, unknown> = { id: args.id as TagId };
     if (args.name !== undefined) updates.name = NonEmptyTrimmedString100.orThrow(args.name);
     if (args.color !== undefined) updates.color = args.color;
@@ -2611,8 +2639,8 @@ async function deleteSharedTag(args: { sharedOwnerId: string; ownerSecret?: stri
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -2635,8 +2663,8 @@ async function addSharedTagToTask(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // A tag on a task id that does not exist, or sits in the trash, is a row
     // nothing ever shows. Same check as the other task children. (TODO-534)
     await assertRowExists(projectEvolu, "task", args.taskId, "Task", sharedOwner.id as string, true);
@@ -2677,8 +2705,8 @@ async function removeSharedTagFromTask(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("taskTag")
@@ -2715,8 +2743,8 @@ async function deleteSharedDeploymentStage(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -2752,8 +2780,8 @@ async function updateSharedProject(
   assertValidProjectCode(args.code);
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Every row of this owner, deleted ones too, then the app's choice among
     // them. `projects[0]` was whatever SQLite returned first, so with the
     // duplicate row a restore can leave behind, the MCP could edit one row
@@ -2813,9 +2841,8 @@ async function listSharedMembers(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) => {
       let q = db
         .selectFrom("projectMember")
@@ -2861,6 +2888,8 @@ async function listSharedMembers(
 
     const members: Record<string, unknown>[] = [];
     for (const m of filtered) {
+      // The owner's block holds whatever the shared row says. (app TODO-558)
+      const heldBlocked = records?.blocked.has((m.userAppOwnerId as string) ?? "") ?? false;
       const verified = records
         ? await resolveVerifiedPermission(
             {
@@ -2887,16 +2916,15 @@ async function listSharedMembers(
           : {}),
         joinedAt: m.joinedAt,
         isKicked: m.isKicked === SQLITE_TRUE,
-        isBlocked: m.isBlocked === SQLITE_TRUE,
-        isPending: m.isPending === SQLITE_TRUE,
+        isBlocked: heldBlocked || m.isBlocked === SQLITE_TRUE,
+        isPending: !heldBlocked && m.isPending === SQLITE_TRUE,
       });
     }
 
     // The owner is a member of their own project even with no `projectMember`
     // row: those appear only once somebody else joins. A project shared by one
     // person therefore answered `count: 0`, and an agent asking who it may
-    // assign a task to either dropped the assignment or invented an id, which
-    // `assigneeId` does not validate against anything. The app closed the same
+    // assign a task to either dropped the assignment or invented an id. The app closed the same
     // trap in its TODO-490; this is that fix on the server side. (TODO-524)
     const selfOwnerId = getAppOwnerId();
     if (ref?.isOwner && selfOwnerId && !members.some((m) => m.userAppOwnerId === selfOwnerId)) {
@@ -2948,12 +2976,11 @@ async function updateSharedMember(
 
   const sharedOwner = await resolveSharedOwner(args, "admin");
   useSharedOwner(sharedOwner);
-  // Scoped by owner, not just id: shared data for every project lives in one
-  // instance, and an unknown id would be an insert, not an error. (TODO-292)
-  await assertRowExists(projectEvolu, "projectMember", args.id, "Member", sharedOwner.id as string);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    // Scoped by owner, not just id: shared data for every project lives in one
+    // instance, and an unknown id would be an insert, not an error. (TODO-292)
+    await assertRowExists(projectEvolu, "projectMember", args.id, "Member", sharedOwner.id as string);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // The app pairs every member change with a write-key rotation or hand-over
     // (syncWriteKeyAfterMemberChange). This server cannot do either, so a
     // change that needs one is refused before anything is written, rather
@@ -2963,6 +2990,9 @@ async function updateSharedMember(
     ]);
     if (!member) throw new Error(`Member not found: ${args.id}`);
     const ref = await loadSharedProjectRef(args.sharedOwnerId);
+    const blockedByOwner =
+      ref?.isOwner === true &&
+      (await loadOwnerSideRecords(args.sharedOwnerId)).blocked.has((member.userAppOwnerId as string) ?? "");
     const refusal = memberChangeRefusal(
       {
         permission: (member.permission as string) ?? null,
@@ -2971,7 +3001,7 @@ async function updateSharedMember(
         isKicked: member.isKicked === SQLITE_TRUE,
       },
       { permission: args.permission, isBlocked: args.isBlocked, isPending: args.isPending, isKicked: args.isKicked },
-      { actorIsOwner: ref?.isOwner === true, hasRotatedWriteKey: Boolean(ref?.writeKey) },
+      { actorIsOwner: ref?.isOwner === true, hasRotatedWriteKey: Boolean(ref?.writeKey), blockedByOwner },
     );
     if (refusal) throw new Error(refusal);
 
@@ -3114,9 +3144,8 @@ async function uploadSharedNoteAttachment(
   const noteRefusal = tierAttachmentRefusal(fileContent, noteTier.tier, 0, noteTier.known);
   if (noteRefusal) throw new Error(noteRefusal);
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const waiter = createMutationWaiter();
     const result = projectEvolu.insert("noteAttachment", {
       noteId: args.noteId as ProjectNoteId,
@@ -3151,9 +3180,8 @@ async function listSharedNoteAttachments(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("noteAttachment")
@@ -3193,9 +3221,8 @@ async function downloadSharedNoteAttachment(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("noteAttachment")
@@ -3254,9 +3281,8 @@ async function deleteSharedNoteAttachment(
 
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -3324,9 +3350,8 @@ async function uploadSharedAttachment(
   // dopočítá níž, až bude po ruce dotaz na jeho přílohy. (TODO-524)
   const uploadTier = await readAccountTier();
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Verify the task exists in this shared project.
     const taskQuery = projectEvolu.createQuery((db: any) =>
       db.selectFrom("task").select(["id", "ownerId"]).where("id", "=", args.taskId as TaskId).where("isDeleted", "is not", SQLITE_TRUE).limit(1)
@@ -3385,8 +3410,8 @@ async function listSharedAttachments(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("attachment")
@@ -3413,8 +3438,8 @@ async function downloadSharedAttachment(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const query = projectEvolu.createQuery((db: any) =>
       db
         .selectFrom("attachment")
@@ -3469,8 +3494,8 @@ async function deleteSharedAttachment(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Without this an unknown id was reported as deleted, and v8's update()
     // would have inserted a phantom row under it. Scoped by owner, and a row
     // already in the bin counts as absent. (TODO-434)
@@ -3512,9 +3537,8 @@ async function getSharedTask(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const ownerId = sharedOwner.id as string;
 
     // No joins: listSharedTasks gets away with them, but getTask on the
@@ -3664,9 +3688,8 @@ async function listSharedTaskTags(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const ownerId = sharedOwner.id as string;
     const query = projectEvolu.createQuery((db: any) =>
       db
@@ -3716,6 +3739,7 @@ async function bulkUpdateSharedTasks(
     sprintNumber?: number | null;
   }
 ) {
+  await assertTierFeature("hasBulkActions");
   if (!args.taskIds || args.taskIds.length === 0) {
     throw new Error("taskIds array is required and must not be empty");
   }
@@ -3727,10 +3751,10 @@ async function bulkUpdateSharedTasks(
 
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const ownerId = sharedOwner.id as string;
+    if (args.assigneeId) await assertAssignable(projectEvolu, ownerId, args.assigneeId);
     const skipped: string[] = [];
 
     // Build the changes first, apply them second. The waiter has to hang off a
@@ -3836,6 +3860,7 @@ async function bulkUpdateSharedTasks(
 async function bulkDeleteSharedTasks(
   args: { sharedOwnerId: string; ownerSecret?: string; taskIds: string[] }
 ) {
+  await assertTierFeature("hasBulkActions");
   if (!args.taskIds || args.taskIds.length === 0) {
     throw new Error("taskIds array is required and must not be empty");
   }
@@ -3846,8 +3871,7 @@ async function bulkDeleteSharedTasks(
 
   let deletedCount = 0;
   const skipped: string[] = [];
-  let cascadedChecklistItems = 0;
-  let cascadedComments = 0;
+  const cascaded: Record<string, number> = {};
 
   // Reuses deleteSharedTask so the cascade stays in one place. It opens and
   // closes the owner per task, which is slower than one shared window but
@@ -3858,13 +3882,9 @@ async function bulkDeleteSharedTasks(
         sharedOwnerId: args.sharedOwnerId,
         ownerSecret: args.ownerSecret,
         id,
-      }) as { message?: string };
+      });
       deletedCount++;
-      const m = /cascaded (\d+) checklist item\(s\), (\d+) comment\(s\)/.exec(result.message ?? "");
-      if (m) {
-        cascadedChecklistItems += Number(m[1]);
-        cascadedComments += Number(m[2]);
-      }
+      for (const [table, count] of Object.entries(result.cascaded)) cascaded[table] = (cascaded[table] ?? 0) + count;
     } catch {
       skipped.push(id);
     }
@@ -3875,8 +3895,7 @@ async function bulkDeleteSharedTasks(
     deletedCount,
     skippedCount: skipped.length,
     skippedTaskIds: skipped,
-    cascadedChecklistItems,
-    cascadedComments,
+    cascaded,
     message: `Deleted ${deletedCount} shared task(s)${skipped.length ? `, skipped ${skipped.length}` : ""}`,
   };
 }
@@ -3901,9 +3920,8 @@ async function listSharedActivityLog(
 
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const ownerId = sharedOwner.id as string;
     const query = projectEvolu.createQuery((db: any) => {
       let q = db
@@ -4298,17 +4316,17 @@ async function updateSharedWorklog(
 
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  // Settle first, then check. The other shared tools check before the settle,
-  // which risks reading the row before its owner's data is there and calling a
-  // real worklog missing.
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  // Scoped by owner: an id from another project would otherwise be an insert.
-  await assertRowExists(projectEvolu, "worklog", args.id, "Worklog", sharedOwner.id as string);
-
   try {
+    // Settle first, then check. The other shared tools check before the settle,
+    // which risks reading the row before its owner's data is there and calling a
+    // real worklog missing.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Scoped by owner: an id from another project would otherwise be an insert.
+    await assertRowExists(projectEvolu, "worklog", args.id, "Worklog", sharedOwner.id as string);
     const updates: Record<string, unknown> = { id: args.id as WorklogId };
 
     if (args.durationMinutes !== undefined) {
+      assertWorklogDuration(args.durationMinutes);
       updates.durationMinutes = Int.orThrow(args.durationMinutes);
     }
     if (args.description !== undefined) {
@@ -4340,8 +4358,8 @@ async function listSharedTaskLinks(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "read");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     // Scoped by owner: the shared instance holds every project's rows, so a
     // task id alone would also match a link in somebody else's project.
     const query = projectEvolu.createQuery((db: any) =>
@@ -4382,12 +4400,12 @@ async function createSharedTaskLink(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  // Both ends must exist in THIS project, not merely somewhere in the shared
-  // instance; otherwise a link could point out of the project it belongs to.
-  await assertRowExists(projectEvolu, "task", args.sourceTaskId, "Source task", sharedOwner.id as string, true);
-  await assertRowExists(projectEvolu, "task", args.targetTaskId, "Target task", sharedOwner.id as string, true);
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Both ends must exist in THIS project, not merely somewhere in the shared
+    // instance; otherwise a link could point out of the project it belongs to.
+    await assertRowExists(projectEvolu, "task", args.sourceTaskId, "Source task", sharedOwner.id as string, true);
+    await assertRowExists(projectEvolu, "task", args.targetTaskId, "Target task", sharedOwner.id as string, true);
     const waiter = createMutationWaiter();
     const result = projectEvolu.insert(
       "taskLink",
@@ -4414,9 +4432,9 @@ async function deleteSharedTaskLink(
   if (!projectEvolu) throw new Error("Project Evolu not initialized");
   const sharedOwner = await resolveSharedOwner(args, "write");
   useSharedOwner(sharedOwner);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  await assertRowExists(projectEvolu, "taskLink", args.id, "Task link", sharedOwner.id as string, true);
   try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await assertRowExists(projectEvolu, "taskLink", args.id, "Task link", sharedOwner.id as string, true);
     const waiter = createMutationWaiter();
     assertMutation("deleteSharedTaskLink",
       projectEvolu.update(
@@ -4439,6 +4457,34 @@ async function deleteSharedTaskLink(
  * alone could read another project's task. Fields being set in the same call
  * win over the stored ones.
  */
+/**
+ * Refuse an assignee nobody in the project knows. (TODO-564)
+ *
+ * A shared task names people by their AppOwner id, so a personal `user.id` or
+ * a made-up one left the task assigned to nobody, with success. The caller is
+ * always a possible assignee: the owner has no `projectMember` row until
+ * somebody joins, and a joiner's own may not have synced yet. (app TODO-490)
+ */
+async function assertAssignable(projectEvolu: any, ownerId: string, assigneeId: string): Promise<void> {
+  if (assigneeId === getAppOwnerId()) return;
+  const query = projectEvolu.createQuery((db: any) =>
+    db.selectFrom("projectMember")
+      .select(["id"])
+      .where("userAppOwnerId", "=", assigneeId)
+      .where("ownerId", "=", ownerId)
+      .where("isDeleted", "is not", SQLITE_TRUE)
+      .where("isKicked", "is not", SQLITE_TRUE)
+      .where("isBlocked", "is not", SQLITE_TRUE)
+      .where("isPending", "is not", SQLITE_TRUE)
+      .limit(1),
+  );
+  if (((await projectEvolu.loadQuery(query)) ?? []).length === 0) {
+    throw new Error(
+      `Assignee ${assigneeId} is not an active member of this shared project. Use a userAppOwnerId from td_list_shared_members.`,
+    );
+  }
+}
+
 async function recurrenceOutcomeFor(
   projectEvolu: any,
   taskId: string,

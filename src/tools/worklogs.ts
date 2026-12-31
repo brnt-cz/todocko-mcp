@@ -1,3 +1,5 @@
+import { localDay } from "../utils/localDay.js";
+import { assertWorklogDuration } from "./pure.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString1000, Int, String as EvoluString } from "@evolu/common";
 import { SQLITE_TRUE, type TaskId, type UserId, type WorklogId, type EvoluInstance } from "../evolu.js";
@@ -164,8 +166,11 @@ async function addWorklog(
     description?: string;
     loggedAt?: string;
     userId?: string;
+    /** From td_move_task: the row is a copy, kept as it was. */
+    copied?: boolean;
   }
 ) {
+  if (!args.copied) assertWorklogDuration(args.durationMinutes);
   // TODO-90 M12: verify the task exists, otherwise a typo'd taskId logs time
   // into the void — the worklog never shows up (the UI filters by task) and the
   // logged effort is silently lost. Mirrors uploadAttachment's check.
@@ -187,7 +192,7 @@ async function addWorklog(
     taskId: args.taskId as TaskId,
     durationMinutes: Int.orThrow(args.durationMinutes),
     description: args.description ? NonEmptyTrimmedString1000.orThrow(args.description) : null,
-    loggedAt: args.loggedAt || new Date().toISOString().split("T")[0],
+    loggedAt: args.loggedAt || localDay(),
     userId: args.userId ? (args.userId as UserId) : null,
   }, { onSuccess: waiter.onSuccess, onError: waiter.onError });
 
@@ -220,6 +225,7 @@ async function updateWorklog(
   };
 
   if (args.durationMinutes !== undefined) {
+    assertWorklogDuration(args.durationMinutes);
     updates.durationMinutes = Int.orThrow(args.durationMinutes);
   }
   if (args.description !== undefined) {

@@ -12,7 +12,7 @@ import { maxMutationSize } from "@evolu/common";
  */
 import { resolve, join, sep, dirname } from "path";
 import { homedir } from "os";
-import { existsSync, realpathSync, statSync } from "fs";
+import { existsSync, readlinkSync, realpathSync, statSync } from "fs";
 
 function isDirectory(path: string): boolean {
   try {
@@ -34,11 +34,21 @@ function isDirectory(path: string): boolean {
  * there yet - so this resolves the deepest existing ancestor and re-appends the
  * rest. That is enough: a symlink can only redirect through a component that
  * exists.
+ *
+ * A link whose target is not there yet counts as existing: writing to it
+ * creates that target, wherever it is. `existsSync` follows the link and says
+ * no, so such a link used to pass as a plain missing file. (TODO-564)
  */
-function realPathOfExistingPart(target: string): string {
+function realPathOfExistingPart(target: string, hops = 0): string {
   let existing = target;
   const missing: string[] = [];
   while (!existsSync(existing)) {
+    const link = readLinkOrNull(existing);
+    if (link !== null) {
+      if (hops >= 40) throw new Error(`Too many symbolic links: ${target}`);
+      const from = realPathOfExistingPart(dirname(existing), hops + 1);
+      return realPathOfExistingPart(resolve(from, link, ...missing), hops + 1);
+    }
     const parent = dirname(existing);
     // Root reached without finding anything that exists: nothing to resolve.
     if (parent === existing) return target;
@@ -51,6 +61,14 @@ function realPathOfExistingPart(target: string): string {
     // A path that cannot be resolved (permissions, a race) is judged lexically
     // rather than let through unchecked.
     return target;
+  }
+}
+
+function readLinkOrNull(path: string): string | null {
+  try {
+    return readlinkSync(path);
+  } catch {
+    return null;
   }
 }
 
@@ -772,14 +790,11 @@ export function assertNotSharedProject(
     `${personalTool}: project ${label} is a shared project, so its tasks live in the shared instance. ` +
       `Writing here would create a second copy that the app never shows and that silently drifts from the real one. ` +
       `Use ${sharedCounterpartTool(personalTool)} instead. (TODO-318) ` +
-      // The caller is usually trying to MOVE the task, not to write a copy,
-      // and the old message never said that moving is a different operation
-      // this server does not have. Saying it here stops the agent from
-      // "helping" by recreating the task and deleting the original, which
-      // loses its worklogs, attachments, comments and checklist. (TODO-525)
-      `If you meant to move the task there, that is a different operation: it has to carry ` +
-      `the task's worklogs, attachments, comments and checklist across instances, which this ` +
-      `server cannot do yet. Do it in the app.`,
+      // The caller is usually trying to MOVE the task, not to write a copy.
+      // Naming the tool for it stops the agent from recreating the task and
+      // deleting the original, which loses its worklogs, attachments, comments
+      // and checklist. (TODO-525, TODO-553)
+      `To move a task there, use td_move_task with targetSharedOwnerId.`,
   );
 }
 
@@ -1112,6 +1127,83 @@ export function assertTaskCodeForProject(
     throw new Error(`Code "${code}" is already used by another task`);
   }
 }
+
+// --- What td_move_task tells the task tools (TODO-553) ---
+//
+// Neither is in a schema, so a client that sends one is refused as an unknown
+// argument. They exist for the move, which has no writes of its own.
+
+/** The new task is a copy of another one and keeps what that one had. */
+export interface CopiedTask {
+  position: number;
+  createdAt: string | null;
+}
+
+/** Another project of the same instance, with the code the task gets there. */
+export interface MoveWithinInstance {
+  projectId: string;
+  title?: string;
+}
+
+/**
+ * `recurrenceDay` as the column holds it.
+ *
+ * The tools declare a string, the column and the app hold a number, and the
+ * string used to be stored as it came. Zero is a value ("last day of the
+ * month"), so it must not fall into null.
+ */
+export function recurrenceDayValue(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const day = Number(value);
+  if (!Number.isInteger(day) || day < 0 || day > 31) {
+    throw new Error(`recurrenceDay=${JSON.stringify(value)} is not a day (0-31)`);
+  }
+  return day;
+}
+
+/** Time on a task is a whole number of minutes, at least one, as in the CLI. (TODO-564) */
+export function assertWorklogDuration(minutes: unknown): void {
+  if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes <= 0) {
+    throw new Error(`durationMinutes must be a whole number of minutes above zero, got ${JSON.stringify(minutes)}`);
+  }
+}
+
+/**
+ * Refuse a parent that is not there, is the task itself or is below it. (TODO-564)
+ *
+ * The app offers only sensible parents, so nothing downstream expects a loop:
+ * every task in one disappears from the list, none of them being on top.
+ */
+export async function assertValidParent(
+  evolu: QueryableEvolu,
+  parentTaskId: string,
+  taskId?: string,
+  ownerId?: string,
+): Promise<void> {
+  await assertRowExists(evolu, "task", parentTaskId, "Parent task", ownerId, true);
+  if (!taskId) return;
+  const seen = new Set<string>();
+  let current: string | null = parentTaskId;
+  while (current && !seen.has(current)) {
+    if (current === taskId) {
+      throw new Error(
+        parentTaskId === taskId
+          ? "A task cannot be its own parent"
+          : `Task ${parentTaskId} is a subtask of ${taskId}, so it cannot be its parent`,
+      );
+    }
+    seen.add(current);
+    const id: string = current;
+    const query = evolu.createQuery((db: any) => {
+      const q = db.selectFrom("task").select(["parentTaskId"]).where("id", "=", id);
+      return (ownerId ? q.where("ownerId", "=", ownerId) : q).limit(1);
+    });
+    current = ((await safeLoadQuery(evolu, query))[0] as { parentTaskId?: string | null } | undefined)?.parentTaskId ?? null;
+  }
+}
+
+/** How long one request to the relay may take. `fetch` alone waits for minutes. (TODO-564) */
+export const RELAY_REQUEST_TIMEOUT_MS = 10_000;
 
 /**
  * Run `fn` with no other call for the same key in flight. (TODO-434)

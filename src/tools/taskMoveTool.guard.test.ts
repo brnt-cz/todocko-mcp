@@ -5,10 +5,11 @@ import { readSrc, parse, functionsIn, functionNamed, functionBody, callsIn, call
 /**
  * How the move is put together. (TODO-525)
  *
- * Moving rows between two instances cannot run here: the test has no live
- * Evolu instance, let alone two with a shared owner. What can be checked is
- * what the next edit would most likely break: the order of the steps, and
- * that the move does not create tasks on its own.
+ * Whether the move works is not decided here but in `taskMove.live.test.ts`,
+ * which runs it over two live instances: these guards were green for as long as
+ * the tool could not move anything. (TODO-553) What they still catch is what
+ * the next edit would most likely break: the order of the steps, and a write
+ * the move makes on its own.
  *
  * Every check reads the parsed source with comments removed, so a comment that
  * quotes the right code cannot satisfy it, and a step is found by its call,
@@ -19,10 +20,15 @@ const FILE = "tools/taskMoveTool.ts";
 const source = readSrc(FILE);
 const parsed = parse(source, FILE);
 
-/** First argument of a call, if it is a string literal. */
-function firstStringArg(call: Node): string | undefined {
-  const a = call.arguments?.[0];
-  return a?.type === "Literal" && typeof a.value === "string" ? a.value : undefined;
+/** Tool names (`td_*` string literals) anywhere in a call's arguments. */
+function toolNames(call: Node): string[] {
+  const names: string[] = [];
+  for (const argument of call.arguments ?? []) {
+    walk(argument, (n) => {
+      if (n.type === "Literal" && typeof n.value === "string" && n.value.startsWith("td_")) names.push(n.value);
+    });
+  }
+  return names;
 }
 
 /** Calls named `name` inside the function `fn`. */
@@ -50,8 +56,7 @@ describe("the move creates nothing on its own", () => {
     // Creating a task carries the code derivation under a lock, the tier check,
     // the history entry and, in the shared instance, the mandatory `{ owner }`.
     // Three of the four can be forgotten without a sound.
-    expect(callsNamed("createInTarget", "handleSharedTool").map(firstStringArg)).toContain("td_create_shared_task");
-    expect(callsNamed("createInTarget", "handleTaskTool").map(firstStringArg)).toContain("td_create_task");
+    expect(callsNamed("createInTarget", "callTool").flatMap(toolNames).sort()).toEqual(["td_create_shared_task", "td_create_task"]);
   });
 
   it("never writes to Evolu directly: no insert, upsert or update (TODO-534)", () => {
@@ -71,14 +76,17 @@ describe("the move creates nothing on its own", () => {
 });
 
 describe("order of the steps", () => {
-  it("deletes the source only after the copy (TODO-534)", () => {
+  it("deletes the source only after the copy and its check (TODO-534, TODO-553)", () => {
     const copies = callsNamed("moveTask", "copyRelated");
+    const checks = callsNamed("moveTask", "verifyCopy");
     const deletes = callsNamed("moveTask", "deleteInSource");
     expect(copies).toHaveLength(1);
     expect(deletes.length).toBeGreaterThan(0);
     // Half a task in someone else's project is worse than a failed move.
     const firstDelete = Math.min(...deletes.map((d) => d.start));
-    expect(firstDelete).toBeGreaterThan(copies[0].end);
+    expect(checks).toHaveLength(1);
+    expect(checks[0].start).toBeGreaterThan(copies[0].end);
+    expect(firstDelete).toBeGreaterThan(checks[0].end);
   });
 
   it("deletes the source from moveTask only (TODO-534)", () => {
@@ -93,7 +101,7 @@ describe("order of the steps", () => {
 
   it("deletes tasks only in rollback and deleteInSource (TODO-534)", () => {
     const sites = callsIn(parsed.program)
-      .filter((c) => ["td_delete_task", "td_delete_shared_task"].includes(firstStringArg(c) ?? ""))
+      .filter((c) => calleeName(c) === "callTool" && toolNames(c).some((n) => ["td_delete_task", "td_delete_shared_task"].includes(n)))
       .map((c) => enclosingFunction(c.start));
     expect(new Set(sites)).toEqual(new Set(["rollback", "deleteInSource"]));
   });

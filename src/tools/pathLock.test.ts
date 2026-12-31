@@ -48,6 +48,23 @@ describe("symlink escapes", () => {
     expect(() => resolveUploadPath("key.txt")).toThrow(/escapes/);
   });
 
+  it("refuses a download through a link whose target is not there yet (TODO-564)", () => {
+    // Writing to such a link creates the target, so this is how a new
+    // ~/.ssh/authorized_keys gets made.
+    symlinkSync(join(OUTSIDE, "authorized_keys"), join(BASE, "report.pdf"));
+    expect(() => resolveDownloadPath("report.pdf")).toThrow(/escapes/);
+    symlinkSync("../outside/new-dir", join(BASE, "dir"));
+    expect(() => resolveDownloadPath("dir/report.pdf")).toThrow(/escapes/);
+  });
+
+  it("allows such a link inside the base and refuses a loop", () => {
+    symlinkSync("later.pdf", join(BASE, "now.pdf"));
+    expect(resolveDownloadPath("now.pdf")).toBe(join(BASE, "now.pdf"));
+    symlinkSync("b", join(BASE, "a"));
+    symlinkSync("a", join(BASE, "b"));
+    expect(() => resolveDownloadPath("a")).toThrow(/Too many symbolic links/);
+  });
+
   it("says that the escape was through a symlink, since the path looks fine", () => {
     symlinkSync(OUTSIDE, join(BASE, "out"));
     expect(() => resolveDownloadPath("out/payload.txt")).toThrow(/symlink/);

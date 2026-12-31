@@ -1,7 +1,7 @@
 {
   "_comment": "Generated from the app's schema by scripts/update-schema-snapshot.ts. Do not edit by hand; run npm run schema:snapshot.",
-  "generatedAt": "2026-12-21",
-  "appCommit": "7181e0b",
+  "generatedAt": "2026-12-31",
+  "appCommit": "bcc9f75",
   "AppOwner": {
     "user": [
       "avatarUrl",
@@ -26,10 +26,13 @@
       "name",
       "ownerSecret",
       "pendingJoinRequest",
+      "pendingWriteKey",
       "permission",
       "projectId",
       "sharedOwnerId",
       "writeKey",
+      "writeKeyRotatedAt",
+      "writeKeySentAt",
       "writeKeySentTo"
     ],
     "project": [
@@ -231,6 +234,12 @@
       "id",
       "memberAppOwnerId",
       "permission",
+      "sharedOwnerId"
+    ],
+    "memberBlock": [
+      "id",
+      "isBlocked",
+      "memberAppOwnerId",
       "sharedOwnerId"
     ]
   },

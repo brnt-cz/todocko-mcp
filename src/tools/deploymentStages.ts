@@ -106,6 +106,7 @@ async function updateDeploymentStage(
   evolu: EvoluInstance,
   args: { id: string; name?: string; color?: string; position?: number }
 ) {
+  await assertTierFeature("hasDeploymentStages");
   // An id nobody has is not an error for Evolu, it is an insert. (TODO-292)
   await assertRowExists(evolu, "deploymentStage", args.id, "Deployment stage");
 

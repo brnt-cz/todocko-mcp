@@ -148,14 +148,14 @@ The installer will:
 |------|-------------|
 | `td_list_tasks` | List tasks with filters (project, status, priority, assignee) |
 | `td_get_task` | Get task details by ID or code (e.g., `PROJ-123`), recurrence settings included |
-| `td_create_task` | Create a new task (with recurrence, sprint, parentTaskId support) |
-| `td_update_task` | Update an existing task (with recurrence, sprint, parentTaskId support) |
+| `td_create_task` | Create a new task (with recurrence, sprint, parentTaskId, isBlocked support) |
+| `td_update_task` | Update an existing task (with recurrence, sprint, parentTaskId, isBlocked support) |
 | `td_search_tasks` | Search tasks by text |
 | `td_bulk_update_tasks` | Bulk update multiple tasks |
 | `td_bulk_delete_tasks` | Bulk delete multiple tasks |
-| `td_delete_task` | Soft-delete a single personal task (cascades to its worklogs and attachments). |
+| `td_delete_task` | Soft-delete a single personal task (cascades to everything that belongs to it: attachments, worklogs, checklist, comments, tags and links). |
 | `td_list_git_events` | List git events (push, PR opened/merged/closed) for a task by its code. |
-| `td_move_task` | Move a task and its subtasks to another project, including between the personal and a shared one. Carries worklogs, comments, checklist, tags and attachments; reports what could not come along. |
+| `td_move_task` | Move a task and its subtasks to another project, including between the personal and a shared one. Carries worklogs, comments, checklist, tags, links and attachments, checks the copy and only then deletes the source; reports what could not come along. |
 | `td_set_intent` | Say what you are working on. The app shows it in the agent status pill instead of the mechanical line, until you change it. In-memory for this session; nothing is written to the user's data. |
 
 ### Users
@@ -363,7 +363,7 @@ Shared projects (TODO-235):
 | `td_update_shared_project_doc` | Update a document page in a shared project |
 | `td_delete_shared_project_doc` | Delete a document page in a shared project (soft delete) |
 | `td_create_shared_task` | Create a task in a shared project. |
-| `td_delete_shared_task` | Soft-delete a task in a shared project (cascades to its checklist items and comments). |
+| `td_delete_shared_task` | Soft-delete a task in a shared project (cascades to everything that belongs to it: attachments, worklogs, checklist, comments, tags and links). |
 | `td_list_shared_worklogs` | List worklogs for a task in a shared project. |
 | `td_add_shared_worklog` | Add a worklog to a task in a shared project. |
 | `td_delete_shared_worklog` | Soft-delete a worklog in a shared project. |
@@ -390,7 +390,7 @@ Shared projects (TODO-235):
 | `td_get_shared_task` | Get one task in a shared project by ID or code, with its worklog total, checklist and comment counts. |
 | `td_list_shared_task_tags` | List the tags on a task in a shared project. |
 | `td_bulk_update_shared_tasks` | Update several tasks in a shared project at once. |
-| `td_bulk_delete_shared_tasks` | Soft-delete several tasks in a shared project at once, cascading their checklist items and comments. |
+| `td_bulk_delete_shared_tasks` | Soft-delete several tasks in a shared project at once, with the same cascade. `cascaded` counts the rows per table. |
 | `td_update_shared_worklog` | Update a worklog in a shared project. |
 | `td_list_shared_activity_log` | List activity log entries for a shared project. |
 
@@ -630,6 +630,11 @@ todo add "X" --json
   `startDate`, `endDate`, ...) must be `YYYY-MM-DD`; where the schema says datetime
   (`completedAt`, `expiresAt`, activity-log `from`/`to`) an ISO datetime is accepted too.
   `deadline: "zitra"` used to be stored verbatim with nothing reporting it.
+- Values the app would not offer are refused as well (TODO-564): time below one minute, an
+  assignee who is not a known user (in a shared project: not an active member), and a parent
+  that does not exist, is the task itself or is one of its subtasks.
+- "Today" is the day in the time zone the server runs in, not in UTC. A worklog without
+  `loggedAt` logged right after midnight used to land on the day before. (TODO-564)
 - Attachments: paths are judged after symlinks are resolved, so a link inside the allowed
   directory no longer leads out of it. Downloads now refuse dotfiles (as uploads already
   did) and never replace an existing file unless `overwrite: true` is passed.
@@ -729,6 +734,10 @@ The lock is `~/.todocko/todocko-<owner>.lock` next to the database. It holds the
 owning pid; after a crash the next start detects it as stale
 (`process.kill(pid, 0)`) and takes it over.
 
+The server ends when its client closes stdin, after the calls already running
+have finished (30 seconds at most). A client that crashed sends no signal, and
+the server used to stay behind holding the lock. (TODO-563)
+
 If you really need a second instance (the `todo` CLI next to the MCP, say), give
 it its own database name:
 ```bash
@@ -814,27 +823,38 @@ machine but an id the relay sees on every sync.
 personal and a shared one included. The decision layer has been here since
 3.13.0 and could only refuse; this is the other half.
 
-- the copy is built first and the **source is deleted only after it is
-  complete**. A copy that fails halfway is removed again and the source is
-  left untouched: half a task in somebody else's project is worse than a
-  refused move
+- within one instance the task keeps its id and history; the whole subtree
+  changes project and gets codes of the target
+- between instances the copy is built first and the **source is deleted only
+  after the copy has been checked**: both ends were in sync with the relay
+  before anything was read, the target reads back with every worklog, comment,
+  checklist item, link, attachment (by content) and column of the source, the
+  relay has confirmed it, and the source has not changed meanwhile. Otherwise
+  the copy is removed again and the source is left untouched
+- a move therefore needs the relay, and an attachment whose content cannot be
+  read stops it before the first write
 - parents are created before their children, because a subtask in the
   target points at its parent's new id
 - the task code is derived again in the target: it belongs to the project,
-  so a subtask would otherwise sit in `SDL` carrying `OSB-3`
+  so a subtask would otherwise sit in `SDL` carrying `OSB-3`. The creation
+  date is kept
 - nothing is inserted directly. Creating a task carries code derivation
   under a lock, the plan check, the activity entry and, in the shared
   instance, the mandatory `{ owner }`; three of those four can be forgotten
-  in silence, so the move calls the same tools as everybody else
+  in silence, so the move calls the same tools as everybody else. The price is
+  time: a row costs about half a second in the personal instance and a second
+  and a half in a shared one
 - what cannot come along is counted and reported: task links pointing
-  outside the moved subtree, attachments whose content the trash already
-  released, assignees with no counterpart in the target (the personal
-  `user.id` and an AppOwner id are different naming systems), and mentions,
-  which a shared project does not have
+  outside the moved subtree, the parent of a moved subtask, empty attachments,
+  assignees with no counterpart in the target (the personal `user.id` and an
+  AppOwner id are different naming systems), authors of worklogs and comments,
+  deployment stages, tags the target did not accept, and mentions, which a
+  shared project does not have
 
-**Not exercised end to end.** Carrying rows between two live instances
-cannot be staged in these tests; the planning is unit tested and a guard
-pins the composition and the order of the steps.
+`taskMove.live.test.ts` runs all of it over two live instances and Evolu's own
+relay. Until TODO-553 there was only a guard over the source, and the tool had
+never moved a task: it failed on every move between instances, leaving a copy
+behind, and reported success for a move it had not made within one.
 
 ### Paid features are refused, not hidden
 
@@ -848,7 +868,21 @@ filter shows it.
 `assertTierFeature()` refuses them now, with a message naming the plan that
 has the feature. The rule the app learned in TODO-308 applies here as well:
 a plan feature has to be turned off, not just hidden. An unread tier stays
-silent, as everywhere else.
+silent, as everywhere else, and so does a relay answer without a `tier` field.
+
+Updates and the shared tools ask too, about the plan of the account that calls.
+Deleting such a thing, or switching recurrence off, is possible on every plan.
+(TODO-563)
+
+### Deleting and restoring a task
+
+A task goes to the bin with its attachments, worklogs, checklist, comments, tags
+and links, in both instances and by every route: the delete tools, the bulk ones
+and `isDeleted: true` on update. `isDeleted: false` brings back the task and what
+left with it. Rows deleted on their own earlier stay deleted, attachments whose
+content is gone too, and the task gets a new code, because the old one may be
+taken by now. The table list is in `src/tools/taskCascade.ts` and mirrors the
+app's `db/taskCascade.ts`. (TODO-563)
 
 ### Parity with the app
 
@@ -983,8 +1017,10 @@ založí projekt a úkol, přečte ho zpátky a spočítá callbacky mutací. B�
 izolovaně: `HOME` míří do `/var/tmp`, takže si otevře vlastní databázi místo
 uživatelovy `~/.todocko`, a relay URL je mrtvý port, takže nic neleze ven.
 Frázi si generuje sama a nikam ji nevypisuje. Ověřená i pozitivní kontrolou:
-vrácení jednoho volání na `onComplete` shodí sondu na `onSuccessCount=1,
-expected 2`, zatímco build i testy zůstanou zelené.
+vrácení jednoho volání na `onComplete` shodí kontrolu `onSuccessCount`, zatímco
+build i testy zůstanou zelené. Očekávají se tři potvrzení: projekt, úkol a jeho
+dopsání, které má od TODO-534 vlastní callbacky. Nakonec sonda zavře stdin
+a ověří, že server skončil a vrátil zámek databáze.
 
 Od Evolu 8.20.3 nese zápis do sdílené instance celého ownera,
 `{ owner: sharedOwner }`, ne `{ ownerId }`. Zapomenuté `ownerId` Evolu ignoruje
@@ -1189,14 +1225,14 @@ Instalátor:
 |---------|-------|
 | `td_list_tasks` | Seznam úkolů s filtry (projekt, status, priorita, assignee) |
 | `td_get_task` | Detail úkolu podle ID nebo kódu (např. `PROJ-123`), včetně nastavení opakování |
-| `td_create_task` | Vytvoření nového úkolu (včetně recurrence, sprintNumber, parentTaskId) |
-| `td_update_task` | Aktualizace existujícího úkolu (včetně recurrence, sprintNumber, parentTaskId) |
+| `td_create_task` | Vytvoření nového úkolu (včetně recurrence, sprintNumber, parentTaskId, isBlocked) |
+| `td_update_task` | Aktualizace existujícího úkolu (včetně recurrence, sprintNumber, parentTaskId, isBlocked) |
 | `td_search_tasks` | Vyhledávání úkolů podle textu |
 | `td_bulk_update_tasks` | Hromadná aktualizace více úkolů (včetně sprintNumber) |
 | `td_bulk_delete_tasks` | Hromadné smazání více úkolů |
-| `td_delete_task` | Smazání jednoho úkolu (soft delete, kaskáda na worklogy a přílohy) |
+| `td_delete_task` | Smazání jednoho úkolu (soft delete, kaskáda na vše, co k úkolu patří: přílohy, worklogy, checklist, komentáře, štítky a odkazy) |
 | `td_list_git_events` | Git aktivita pro úkol (commits, PR) z relay serveru |
-| `td_move_task` | Přesune úkol i s podúkoly do jiného projektu, včetně přesunu mezi osobním a sdíleným. Veze s sebou worklogy, komentáře, checklist, štítky a přílohy; co nedojelo, vypíše. |
+| `td_move_task` | Přesune úkol i s podúkoly do jiného projektu, včetně přesunu mezi osobním a sdíleným. Veze s sebou worklogy, komentáře, checklist, štítky, odkazy a přílohy, kopii ověří a teprve pak smaže zdroj; co nedojelo, vypíše. |
 | `td_set_intent` | Řekne, na čem agent pracuje. Pilulka v appce to ukáže místo mechanické řádky, dokud se to nezmění. Jen v paměti sezení, do dat uživatele se nic nezapisuje. |
 
 ### Uživatelé
@@ -1414,7 +1450,7 @@ neposílá přes nešifrované `http://` jinam než na localhost. (TODO-441)
 | `td_list_shared_tasks` | Seznam úkolů ze sdíleného projektu |
 | `td_create_shared_task` | Vytvoření úkolu ve sdíleném projektu (auto-generovaný kód) |
 | `td_update_shared_task` | Aktualizace úkolu ve sdíleném projektu (všechna pole včetně recurrence, estimate, blocking) |
-| `td_delete_shared_task` | Smazání úkolu ve sdíleném projektu (soft delete, kaskáda na checklist) |
+| `td_delete_shared_task` | Smazání úkolu ve sdíleném projektu (soft delete, kaskáda na vše, co k úkolu patří: přílohy, worklogy, checklist, komentáře, štítky a odkazy) |
 | `td_update_shared_project` | Aktualizace sdíleného projektu: název, kód, barva, archivace, skrytí z filtrů, automatické schvalování členů |
 | `td_list_shared_worklogs` | Seznam worklogů úkolu ve sdíleném projektu |
 | `td_add_shared_worklog` | Přidání worklogu k úkolu ve sdíleném projektu |
@@ -1461,7 +1497,7 @@ neposílá přes nešifrované `http://` jinam než na localhost. (TODO-441)
 | `td_get_shared_task` | Detail jednoho úkolu ve sdíleném projektu (podle ID nebo kódu, s odpracovaným časem a počty checklistu a komentářů) |
 | `td_list_shared_task_tags` | Tagy úkolu ve sdíleném projektu |
 | `td_bulk_update_shared_tasks` | Hromadná úprava úkolů ve sdíleném projektu |
-| `td_bulk_delete_shared_tasks` | Hromadné smazání úkolů ve sdíleném projektu (kaskáda na checklist a komentáře) |
+| `td_bulk_delete_shared_tasks` | Hromadné smazání úkolů ve sdíleném projektu (stejná kaskáda; `cascaded` vrací počty řádků po tabulkách) |
 | `td_update_shared_worklog` | Úprava worklogu ve sdíleném projektu |
 | `td_list_shared_activity_log` | Aktivita ve sdíleném projektu (stejné filtry jako u osobní) |
 
@@ -1700,6 +1736,11 @@ todo add "X" --json
   `endDate`, …) musí být `YYYY-MM-DD`; kde schéma mluví o datetime (`completedAt`,
   `expiresAt`, `from`/`to` v activity logu), projde i ISO datetime. `deadline: "zítra"`
   se dřív uložilo doslova a nikdo se to nedozvěděl.
+- Odmítnou se i hodnoty, které by aplikace nenabídla (TODO-564): čas pod jednu minutu,
+  řešitel, který není známý uživatel (ve sdíleném projektu aktivní člen), a rodič, který
+  neexistuje, je to úkol sám nebo jeho podúkol.
+- „Dnes" je den v časovém pásmu, kde server běží, ne v UTC. Worklog bez `loggedAt` zapsaný
+  po půlnoci dřív spadl na předchozí den. (TODO-564)
 - Přílohy: cesty se vyhodnocují až po rozpadnutí symlinků, takže odkaz uvnitř povoleného
   adresáře už nevede ven. Stahování nově odmítá tečkové soubory (stejně jako nahrávání)
   a nepřepíše existující soubor, dokud nepošleš `overwrite: true`.
@@ -1727,7 +1768,11 @@ osobní instanci, kam žádný člen nedosáhne:
 
 - `shareInvite` na každý vygenerovaný odkaz, její id cestuje v tokenu,
 - `memberGrant` na každého člena, jehož oprávnění vlastník nastavil ručně,
-  a ten pozvánku přebíjí.
+  a ten pozvánku přebíjí,
+- `memberBlock` na každého, koho vlastník v appce zablokoval. Výpis členů ho
+  ukáže jako blokovaného i tehdy, když někdo příznak ve sdíleném řádku smazal,
+  a `td_update_shared_member` jakoukoli jeho změnu odmítne: odblokovat jde jen
+  v appce (TODO-558).
 
 Člen si id pozvánky neukládá, ten řádek čtou i ostatní členové a mohli by si ho
 opsat. Ukládá si do `projectMember.inviteProof` HMAC vlastní identity klíčovaný
@@ -1863,6 +1908,10 @@ Zámek je soubor `~/.todocko/todocko-<owner>.lock` vedle databáze. Drží pid,
 který ho vzal; po pádu procesu se pozná jako neaktuální a další start si ho
 vezme.
 
+Server skončí, když klient zavře stdin, jen nechá doběhnout rozdělaná volání
+(nejvýš 30 sekund). Spadlý klient žádný signál nepošle a server po něm dřív
+zůstával viset i se zámkem. (TODO-563)
+
 Samotné `process.kill(pid, 0)` na to nestačí (TODO-372). **Zombie procesem ten
 test projde**: proces, který skončil, ale rodič ho nesklidil, je pořád
 v tabulce procesů a signál 0 na něm uspěje. Zámek pak vypadá jako věčně držený
@@ -1944,6 +1993,7 @@ agent mohl do free účtu nahrát soubor, který by appka nikdy nenabídla, a
 rozesynchronizovat ho všude. (TODO-524)
 
 Když tarif nejde přečíst, tedy relay je mimo nebo pomalá, se neodmítá nic.
+Odpověď relaye bez pole `tier` se bere stejně, jako nenačtený tarif. (TODO-563)
 Nenačtený tarif není downgrade; appku to stálo to, že výpadek relaye srazil
 platící uživatele na free limity.
 

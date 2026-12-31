@@ -35,6 +35,8 @@ export interface OwnerSideRecords {
   grants: ReadonlyMap<string, string>;
   /** Invites the owner issued for this project. */
   invites: readonly ShareInviteRecord[];
+  /** App owner ids the owner blocked in the app. (app TODO-558) */
+  blocked: ReadonlySet<string>;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {

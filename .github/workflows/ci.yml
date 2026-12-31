@@ -10,15 +10,27 @@ on:
     branches: [main, master]
   pull_request:
 
+# The job only reads the code. Without this it gets the repository's default.
+permissions:
+  contents: read
+
+# A new push to a pull request makes the running check of the old one useless.
+# On main every commit is checked to the end. (TODO-562)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Actions are pinned to a commit, because a tag can be moved to other code. The
+# comment says which version it is; change both together. (TODO-562)
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '24'
           cache: 'npm'

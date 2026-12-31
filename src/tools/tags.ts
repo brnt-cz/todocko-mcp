@@ -229,6 +229,7 @@ async function updateTag(
   evolu: EvoluInstance,
   args: { id: string; name?: string; color?: string; projectId?: string; isDefault?: boolean }
 ) {
+  await assertTierFeature("hasTags");
   // An id nobody has is not an error for Evolu, it is an insert. (TODO-292)
   await assertRowExists(evolu, "tag", args.id, "Tag");
 

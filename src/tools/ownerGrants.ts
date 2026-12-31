@@ -38,9 +38,16 @@ export async function loadOwnerSideRecords(sharedOwnerId: string): Promise<Owner
       .select(["id", "sharedOwnerId", "memberAppOwnerId", "permission"])
       .where("isDeleted", "is not", SQLITE_TRUE),
   );
-  const [invites, grants] = await Promise.all([
+  const blocksQuery = evolu.createQuery((db: any) =>
+    db
+      .selectFrom("memberBlock")
+      .select(["sharedOwnerId", "memberAppOwnerId"])
+      .where("isBlocked", "is", SQLITE_TRUE),
+  );
+  const [invites, grants, blocks] = await Promise.all([
     evolu.loadQuery(invitesQuery) as Promise<any[]>,
     evolu.loadQuery(grantsQuery) as Promise<any[]>,
+    evolu.loadQuery(blocksQuery) as Promise<any[]>,
   ]);
 
   const grantMap = new Map<string, string>();
@@ -58,6 +65,11 @@ export async function loadOwnerSideRecords(sharedOwnerId: string): Promise<Owner
       invite.sharedOwnerId === sharedOwnerId && invite.id && invite.permission
         ? [{ id: invite.id as string, permission: invite.permission as string }]
         : [],
+    ),
+    blocked: new Set(
+      (blocks ?? []).flatMap((block) =>
+        block.sharedOwnerId === sharedOwnerId && block.memberAppOwnerId ? [block.memberAppOwnerId as string] : [],
+      ),
     ),
   };
 }

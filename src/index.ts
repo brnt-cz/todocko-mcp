@@ -25,6 +25,7 @@ import { join } from "path";
 import { initEvolu, getEvolu, initProjectEvolu, startWriteKeyRefresh, waitForEvolu } from "./evolu.js";
 import { tools, handleToolCall } from "./tools/index.js";
 import { startStatusReporting, reportToolCall } from "./statusReporting.js";
+import { exitWhenClientIsGone, trackCall } from "./clientGone.js";
 import { VERSION } from "./version.js";
 
 // Set working directory to ~/.todocko for database storage (cross-platform)
@@ -50,7 +51,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 });
 
 // Handle tool calls - waits for Evolu to be ready before processing
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, (request) => trackCall(async () => {
   const { name, arguments: args } = request.params;
 
   try {
@@ -93,7 +94,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       isError: true,
     };
   }
-});
+}));
 
 /**
  * Format an error for the MCP response, unwrapping the `cause` chain.
@@ -136,6 +137,7 @@ async function main() {
 
   // Connect MCP transport FIRST so the client gets a response immediately
   const transport = new StdioServerTransport();
+  exitWhenClientIsGone(process.stdin);
   await server.connect(transport);
   console.error("Todocko MCP Server running on stdio");
 

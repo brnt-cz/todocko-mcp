@@ -9,5 +9,9 @@ export default defineConfig({
     // them, and failed for a reason that had nothing to do with the code.
     // (TODO-299)
     include: ["src/**/*.test.ts"],
+    // A dead port. `src/evolu.ts` takes the relay when it is loaded and falls
+    // back to production, so a test that loads it too early would sync its
+    // rows there. It happened once. (TODO-563)
+    env: { TODOCKO_RELAY_URL: "ws://127.0.0.1:9" },
   },
 });

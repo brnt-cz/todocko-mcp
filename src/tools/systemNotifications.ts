@@ -1,4 +1,4 @@
-import { relayHttpBase } from "./pure.js";
+import { relayHttpBase, RELAY_REQUEST_TIMEOUT_MS } from "./pure.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { EvoluInstance } from "../evolu.js";
 
@@ -41,6 +41,7 @@ async function adminFetch(path: string, options?: RequestInit): Promise<unknown>
   if (ADMIN_API_KEY) assertAdminTransportSafe(base);
   const url = `${base}/admin-api${path}`;
   const response = await fetch(url, {
+    signal: AbortSignal.timeout(RELAY_REQUEST_TIMEOUT_MS),
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -57,7 +58,7 @@ async function adminFetch(path: string, options?: RequestInit): Promise<unknown>
 
 async function publicFetch(path: string): Promise<unknown> {
   const url = `${baseUrl()}${path}`;
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(RELAY_REQUEST_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`Relay API error ${response.status}`);
   }

@@ -49,6 +49,7 @@ function records(over: Partial<OwnerSideRecords> = {}): OwnerSideRecords {
     sharedOwnerId: "owner-A",
     grants: new Map(),
     invites: [],
+    blocked: new Set(),
     ...over,
   };
 }
