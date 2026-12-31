@@ -35,6 +35,13 @@ const KNOWN_RECURRENCE_TYPES: ReadonlySet<string> = new Set([
 
 /**
  * Calculate the next deadline based on recurrence settings.
+ *
+ * Counted from the original deadline, not from the day the task was ticked
+ * off: a Monday task closed on Wednesday comes back on Monday. Occurrences
+ * missed in the meantime are skipped, the result is the first one after today.
+ * It used to restart from today, so every late completion moved the whole
+ * series. (TODO-560)
+ *
  * @param currentDeadline - Current deadline ISO date string (or null to use today)
  * @param recurrenceType - Type of recurrence
  * @param interval - Number of units to add (default 1)
@@ -47,31 +54,48 @@ export function calculateNextDeadline(
   interval: number = 1,
   recurrenceDay?: number | null
 ): string {
-  const base = currentDeadline ? new Date(currentDeadline) : new Date()
-  // Normalize to date-only (avoid timezone shifts)
-  const date = new Date(base.getFullYear(), base.getMonth(), base.getDate())
-  const today = new Date()
-  const todayNormalized = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-
-  // If the computed next date is in the past, advance from today instead
-  const effectiveBase = date < todayNormalized ? todayNormalized : date
+  const today = startOfDay(new Date())
+  const stored = currentDeadline ? startOfDay(new Date(currentDeadline)) : today
+  const base = Number.isNaN(stored.getTime()) ? today : stored
 
   if (!KNOWN_RECURRENCE_TYPES.has(recurrenceType)) {
     console.error(`[recurrence] unknown recurrence type "${recurrenceType}", the deadline was left where it was`)
-    return formatDate(effectiveBase)
+    return formatDate(base < today ? today : base)
   }
+
+  // Stored data can hold a zero or a fraction, and the loop has to move.
+  const step = Math.max(1, Math.trunc(interval) || 1)
+  // Always from the base, never from the previous round: 31 January, 28
+  // February, 31 March, instead of staying on the 28th.
+  let units = step
+  let next = occurrenceAfter(base, recurrenceType, units, recurrenceDay)
+  while (next <= today) {
+    units += step
+    next = occurrenceAfter(base, recurrenceType, units, recurrenceDay)
+  }
+  return formatDate(next)
+}
+
+/** The occurrence `units` days, weeks, months or years after `base`. */
+function occurrenceAfter(
+  base: Date,
+  recurrenceType: RecurrenceType,
+  units: number,
+  recurrenceDay?: number | null
+): Date {
+  const date = new Date(base)
 
   switch (recurrenceType) {
     case 'daily':
-      effectiveBase.setDate(effectiveBase.getDate() + interval)
+      date.setDate(date.getDate() + units)
       break
     case 'weekly': {
-      effectiveBase.setDate(effectiveBase.getDate() + interval * 7)
+      date.setDate(date.getDate() + units * 7)
       if (recurrenceDay != null && recurrenceDay >= 1 && recurrenceDay <= 7) {
         // ISO weekday: 1=Mon..7=Sun → JS getDay(): 0=Sun..6=Sat
         const targetJsDay = recurrenceDay === 7 ? 0 : recurrenceDay
-        const diff = (targetJsDay - effectiveBase.getDay() + 7) % 7
-        effectiveBase.setDate(effectiveBase.getDate() + diff)
+        const diff = (targetJsDay - date.getDay() + 7) % 7
+        date.setDate(date.getDate() + diff)
       }
       break
     }
@@ -87,8 +111,8 @@ export function calculateNextDeadline(
       // Mar, May, Aug, Oct), which is why it went unnoticed.
       //
       // Day 1 is safe for the intermediate date, so the month arithmetic — and its
-      // year rollover, for interval > 12 — cannot overflow on the way.
-      const targetMonth = new Date(effectiveBase.getFullYear(), effectiveBase.getMonth() + interval, 1)
+      // year rollover, for units > 12 — cannot overflow on the way.
+      const targetMonth = new Date(date.getFullYear(), date.getMonth() + units, 1)
       const year = targetMonth.getFullYear()
       const month = targetMonth.getMonth()
       const daysInMonth = new Date(year, month + 1, 0).getDate()
@@ -103,30 +127,30 @@ export function calculateNextDeadline(
         // No target day: keep the day of the month, shortened if it does not exist.
         // Note this does not spring back — a Jan 31 deadline becomes Feb 28 and then
         // Mar 28, because only the deadline is stored. Pinning it needs recurrenceDay.
-        day = Math.min(effectiveBase.getDate(), daysInMonth)
+        day = Math.min(date.getDate(), daysInMonth)
       }
 
       // All three set at once, so no intermediate value can overflow either.
-      effectiveBase.setFullYear(year, month, day)
+      date.setFullYear(year, month, day)
       break
     }
     case 'yearly': {
       // Same shape as monthly and for the same reason: land on day 1 of the
       // target year and month first, then pick a day that exists there, so a
       // 29 February deadline does not roll into March in a common year.
-      const targetYear = effectiveBase.getFullYear() + interval
-      const month = effectiveBase.getMonth()
+      const targetYear = date.getFullYear() + units
+      const month = date.getMonth()
       const daysInMonth = new Date(targetYear, month + 1, 0).getDate()
-      effectiveBase.setFullYear(targetYear, month, Math.min(effectiveBase.getDate(), daysInMonth))
+      date.setFullYear(targetYear, month, Math.min(date.getDate(), daysInMonth))
       break
     }
     case 'custom':
       // Custom uses days as the unit
-      effectiveBase.setDate(effectiveBase.getDate() + interval)
+      date.setDate(date.getDate() + units)
       break
   }
 
-  return formatDate(effectiveBase)
+  return date
 }
 
 /**

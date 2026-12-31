@@ -58,6 +58,13 @@ const CASES: { name: string; deadline: string | null; type: string; interval?: n
   { name: "yearly from Feb 29", deadline: "2028-02-29", type: "yearly" },
   { name: "custom 10 days", deadline: "2026-10-08", type: "custom", interval: 10 },
   { name: "deadline in the past", deadline: "2026-01-01", type: "weekly" },
+  // TODO-560: counted from the original deadline. 8 October is a Thursday, so
+  // the case above lands on the same day either way; these do not.
+  { name: "Monday completed on Thursday", deadline: "2026-10-05", type: "weekly" },
+  { name: "every other Monday, two rounds missed", deadline: "2026-09-07", type: "weekly", interval: 2 },
+  { name: "monthly from the 31st, completed late", deadline: "2026-08-31", type: "monthly" },
+  { name: "yearly completed late", deadline: "2026-06-01", type: "yearly" },
+  { name: "interval of zero", deadline: "2026-10-01", type: "daily", interval: 0 },
   { name: "no deadline", deadline: null, type: "daily" },
   { name: "unknown type", deadline: "2026-10-08", type: "fortnightly" },
 ];
