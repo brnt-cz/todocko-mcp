@@ -145,6 +145,14 @@ describe("memberChangeRefusal", () => {
       .toMatch(/Only the project owner/);
   });
 
+  it("refuses every change to a member the owner's record holds blocked", () => {
+    // The shared row may claim otherwise: any writer can clear its flag.
+    const held = { ...fresh, blockedByOwner: true };
+    for (const change of [{ isBlocked: false }, { isPending: false, isBlocked: false }, { permission: "admin" }]) {
+      expect(memberChangeRefusal(writer, change, held)).toMatch(/unblock them there/);
+    }
+  });
+
   it("rejects an unknown permission", () => {
     expect(memberChangeRefusal(writer, { permission: "superuser" }, fresh)).toMatch(/Unknown permission/);
   });

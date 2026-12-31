@@ -2888,6 +2888,8 @@ async function listSharedMembers(
 
     const members: Record<string, unknown>[] = [];
     for (const m of filtered) {
+      // The owner's block holds whatever the shared row says. (app TODO-558)
+      const heldBlocked = records?.blocked.has((m.userAppOwnerId as string) ?? "") ?? false;
       const verified = records
         ? await resolveVerifiedPermission(
             {
@@ -2914,8 +2916,8 @@ async function listSharedMembers(
           : {}),
         joinedAt: m.joinedAt,
         isKicked: m.isKicked === SQLITE_TRUE,
-        isBlocked: m.isBlocked === SQLITE_TRUE,
-        isPending: m.isPending === SQLITE_TRUE,
+        isBlocked: heldBlocked || m.isBlocked === SQLITE_TRUE,
+        isPending: !heldBlocked && m.isPending === SQLITE_TRUE,
       });
     }
 
@@ -2988,6 +2990,9 @@ async function updateSharedMember(
     ]);
     if (!member) throw new Error(`Member not found: ${args.id}`);
     const ref = await loadSharedProjectRef(args.sharedOwnerId);
+    const blockedByOwner =
+      ref?.isOwner === true &&
+      (await loadOwnerSideRecords(args.sharedOwnerId)).blocked.has((member.userAppOwnerId as string) ?? "");
     const refusal = memberChangeRefusal(
       {
         permission: (member.permission as string) ?? null,
@@ -2996,7 +3001,7 @@ async function updateSharedMember(
         isKicked: member.isKicked === SQLITE_TRUE,
       },
       { permission: args.permission, isBlocked: args.isBlocked, isPending: args.isPending, isKicked: args.isKicked },
-      { actorIsOwner: ref?.isOwner === true, hasRotatedWriteKey: Boolean(ref?.writeKey) },
+      { actorIsOwner: ref?.isOwner === true, hasRotatedWriteKey: Boolean(ref?.writeKey), blockedByOwner },
     );
     if (refusal) throw new Error(refusal);
 

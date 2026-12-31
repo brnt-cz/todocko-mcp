@@ -203,6 +203,9 @@ export type ShareInviteId = typeof ShareInviteId.Output;
 export const MemberGrantId = id("MemberGrant");
 export type MemberGrantId = typeof MemberGrantId.Output;
 
+export const MemberBlockId = id("MemberBlock");
+export type MemberBlockId = typeof MemberBlockId.Output;
+
 export const ProjectIconId = id("ProjectIcon");
 export type ProjectIconId = typeof ProjectIconId.Output;
 
@@ -293,6 +296,14 @@ export const Schema = {
     sharedOwnerId: String,
     memberAppOwnerId: String,
     permission: String,
+  },
+  // Whom the owner blocked (app TODO-558). The flag in the shared row can be
+  // cleared by anybody who can write; this one cannot. The app writes it.
+  memberBlock: {
+    id: MemberBlockId,
+    sharedOwnerId: String,
+    memberAppOwnerId: String,
+    isBlocked: nullOr(SqliteBoolean),
   },
   project: {
     id: ProjectId,
@@ -439,6 +450,11 @@ export const Schema = {
     // (app TODO-542). Written by the app's owner reconcile; declared here so
     // the app's writes apply instead of landing in quarantine.
     writeKeySentTo: nullOr(String),
+    // Bookkeeping of the app's write-key rotation (app TODO-547): when the key
+    // was sent, which handoff it came from, and a key not confirmed yet.
+    writeKeySentAt: nullOr(String),
+    writeKeyRotatedAt: nullOr(String),
+    pendingWriteKey: nullOr(String),
     // Sealed join request the app keeps until the relay takes it (TODO-542).
     pendingJoinRequest: nullOr(String),
     // Icon of the shared project, kept the same way as its name and colour:

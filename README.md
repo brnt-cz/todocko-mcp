@@ -1768,7 +1768,11 @@ osobní instanci, kam žádný člen nedosáhne:
 
 - `shareInvite` na každý vygenerovaný odkaz, její id cestuje v tokenu,
 - `memberGrant` na každého člena, jehož oprávnění vlastník nastavil ručně,
-  a ten pozvánku přebíjí.
+  a ten pozvánku přebíjí,
+- `memberBlock` na každého, koho vlastník v appce zablokoval. Výpis členů ho
+  ukáže jako blokovaného i tehdy, když někdo příznak ve sdíleném řádku smazal,
+  a `td_update_shared_member` jakoukoli jeho změnu odmítne: odblokovat jde jen
+  v appce (TODO-558).
 
 Člen si id pozvánky neukládá, ten řádek čtou i ostatní členové a mohli by si ho
 opsat. Ukládá si do `projectMember.inviteProof` HMAC vlastní identity klíčovaný
