@@ -3,6 +3,7 @@ import { handleToolCall } from '../../tools/index.js';
 import { waitForSync } from '../bootstrap.js';
 import { ok, warn, fail } from '../format.js';
 import { resolveDate } from '../dates.js';
+import { sharedProjects } from '../projects.js';
 
 export interface AddOptions {
   project?: string;
@@ -23,7 +24,12 @@ export async function cmdAdd(
   const list = (await handleToolCall('td_list_projects', {}, evolu)) as {
     projects?: { id: string; code: string | null; name: string }[];
   };
-  const projects = list.projects ?? [];
+  // A project that was shared takes new tasks in the shared instance. (TODO-568)
+  const { active, movedIds } = await sharedProjects(evolu);
+  const projects: { id: string; code: string | null; sharedOwnerId?: string }[] = [
+    ...(list.projects ?? []).filter((p) => !movedIds.has(p.id)),
+    ...active.flatMap((p) => (p.projectId ? [{ id: p.projectId, code: p.code, sharedOwnerId: p.sharedOwnerId }] : [])),
+  ];
   if (projects.length === 0) {
     process.stderr.write(fail('Žádný projekt neexistuje — vytvoř ho nejdřív v aplikaci.\n'));
     return 1;
@@ -65,8 +71,9 @@ export async function cmdAdd(
   }
 
   const res = (await handleToolCall(
-    'td_create_task',
+    project.sharedOwnerId ? 'td_create_shared_task' : 'td_create_task',
     {
+      ...(project.sharedOwnerId ? { sharedOwnerId: project.sharedOwnerId } : {}),
       projectId: project.id,
       name,
       ...(opts.priority ? { priority: opts.priority } : {}),
@@ -76,7 +83,7 @@ export async function cmdAdd(
     evolu,
   )) as { success?: boolean; taskCode?: string; message?: string };
 
-  const synced = await waitForSync();
+  const synced = await waitForSync(project.sharedOwnerId);
 
   if (json) {
     process.stdout.write(JSON.stringify(res) + '\n');

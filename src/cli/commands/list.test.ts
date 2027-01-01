@@ -78,7 +78,8 @@ describe("cmdList", () => {
       cap.restore();
     }
     const personal = calls.find((c) => c.name === "td_list_tasks")!;
-    expect(personal.args.limit).toBeGreaterThanOrEqual(500);
+    // No fixed number is enough: 500 was not. (TODO-568)
+    expect(personal.args.limit).toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it("skips shared projects entirely with --no-shared", async () => {
@@ -88,7 +89,7 @@ describe("cmdList", () => {
     } finally {
       cap.restore();
     }
-    expect(calls.map((c) => c.name)).not.toContain("td_list_shared_projects");
+    expect(calls.map((c) => c.name)).not.toContain("td_list_shared_tasks");
   });
 
   it("reports an unreachable shared project instead of quietly shortening the list", async () => {
@@ -120,6 +121,29 @@ describe("cmdList", () => {
     } finally {
       cap.restore();
     }
+  });
+});
+
+describe("project filter and leftovers (TODO-568)", () => {
+  const codes = async (opts: Record<string, unknown>) => {
+    const cap = out();
+    try {
+      await cmdList(evolu, opts, true);
+    } finally {
+      cap.restore();
+    }
+    return (JSON.parse(cap.stdout) as { tasks: { code: string }[] }).tasks.map((t) => t.code);
+  };
+
+  it("takes the project code in any case", async () => {
+    expect(await codes({ project: "todo" })).toEqual(["TODO-1"]);
+  });
+
+  it("drops personal rows of a project that has been shared, as the app does", async () => {
+    responses.td_list_tasks = { tasks: [task("TODO-1"), task("SH-1", { project: { id: "p-sh", code: "SH" } })] };
+    responses.td_list_shared_projects = { projects: [{ sharedOwnerId: "own-1", projectId: "p-sh", code: "SH" }] };
+    expect((await codes({})).sort()).toEqual(["SH-1", "TODO-1"]);
+    expect(await codes({ shared: false })).toEqual(["TODO-1"]);
   });
 });
 

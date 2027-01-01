@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import './cli/env.js';
 import { Command } from 'commander';
 import { bootstrap } from './cli/bootstrap.js';
 import { cmdAdd } from './cli/commands/add.js';
 import { cmdSetStatus, cmdMv } from './cli/commands/status.js';
 import { cmdLog, cmdWorklogs } from './cli/commands/worklog.js';
 import { cmdList, cmdToday } from './cli/commands/list.js';
+import { cmdFind, cmdShow } from './cli/commands/show.js';
 import { fail } from './cli/format.js';
 import { VERSION } from './version.js';
 
@@ -18,9 +20,9 @@ program
 const json = () => program.opts().json === true;
 
 /** Bootstrap Evolu, run the command, exit with its code. Errors → exit 1. */
-async function run(fn: (evolu: Awaited<ReturnType<typeof bootstrap>>) => Promise<number>): Promise<void> {
+async function run(fn: (evolu: Awaited<ReturnType<typeof bootstrap>>) => Promise<number>, shared = true): Promise<void> {
   try {
-    const evolu = await bootstrap();
+    const evolu = await bootstrap({ shared });
     process.exit(await fn(evolu));
   } catch (e) {
     process.stderr.write(fail(`Chyba: ${(e as Error).message}`) + '\n');
@@ -36,14 +38,26 @@ program
   .option('--all', 'včetně hotových a opakovaných')
   .option('--limit <n>', 'nejvýš n úkolů')
   .option('--no-shared', 'vynechat sdílené projekty (rychlejší)')
-  .action((opts) => run((e) => cmdList(e, opts, json())));
+  .action((opts) => run((e) => cmdList(e, opts, json()), opts.shared));
 
 program
   .command('today')
   .description('co je na dnešek: po termínu, termín dnes, naplánované a rozdělané')
   .option('-p, --project <code>', 'jen tenhle projekt (kód)')
   .option('--no-shared', 'vynechat sdílené projekty (rychlejší)')
-  .action((opts) => run((e) => cmdToday(e, opts, json())));
+  .action((opts) => run((e) => cmdToday(e, opts, json()), opts.shared));
+
+program
+  .command('show')
+  .description('detail úkolu')
+  .argument('<code>', 'kód úkolu')
+  .action((code) => run((e) => cmdShow(e, code, json())));
+
+program
+  .command('find')
+  .description('hledat v kódech, názvech a popisech, včetně hotových')
+  .argument('<text>', 'hledaný text')
+  .action((text) => run((e) => cmdFind(e, text, json())));
 
 program
   .command('add')
@@ -71,7 +85,7 @@ program
   .command('mv')
   .description('změnit stav úkolu')
   .argument('<code>', 'kód úkolu')
-  .argument('<status>', 'backlog|todo|in_progress|review|done')
+  .argument('<status>', 'backlog|todo|in_progress|review|done|recurring')
   .action((code, status) => run((e) => cmdMv(e, code, status, json())));
 
 program

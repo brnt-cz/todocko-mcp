@@ -73,6 +73,11 @@ export interface ListFilter {
   limit?: number;
 }
 
+/** Codes are typed by hand, so case does not matter. */
+export function inProject(task: ListedTask, code: string): boolean {
+  return (task.projectCode ?? "").toLowerCase() === code.trim().toLowerCase();
+}
+
 export function selectList<T extends ListedTask>(tasks: T[], filter: ListFilter = {}): T[] {
   const wanted = tasks.filter((t) => {
     if (filter.status) return t.status === filter.status;
@@ -80,7 +85,7 @@ export function selectList<T extends ListedTask>(tasks: T[], filter: ListFilter 
     return true;
   });
   const scoped = filter.projectCode
-    ? wanted.filter((t) => t.projectCode === filter.projectCode)
+    ? wanted.filter((t) => inProject(t, filter.projectCode!))
     : wanted;
   const ordered = orderTasks(scoped);
   return filter.limit && filter.limit > 0 ? ordered.slice(0, filter.limit) : ordered;

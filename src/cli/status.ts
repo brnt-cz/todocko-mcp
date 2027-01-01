@@ -4,6 +4,15 @@
 // app treats it as a real status, not a decoration. Without it the CLI refuses
 // to move a task to the column the app puts recurring tasks in. (TODO-296)
 export const TASK_STATUSES = ['backlog', 'todo', 'in_progress', 'review', 'done', 'recurring'] as const;
+export const STATUS_LABEL: Record<string, string> = {
+  backlog: 'backlog',
+  todo: 'todo',
+  in_progress: 'dělá se',
+  review: 'review',
+  done: 'hotovo',
+  recurring: 'opakuje se',
+};
+
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 /**
