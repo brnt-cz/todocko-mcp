@@ -95,6 +95,23 @@ describe("personal and shared tools accept the same arguments", () => {
     expect(extras.sort()).toEqual([...KNOWN_EXTRAS].sort());
   });
 
+  // The names alone missed `linkType`: the personal tool offered five values
+  // and the shared one took any text. (TODO-112)
+  it("and accept the same values for them", () => {
+    type Spec = { type?: unknown; enum?: unknown; items?: { type?: unknown } };
+    const specs = (name: string) =>
+      ((byName.get(name)?.inputSchema as { properties?: Record<string, Spec> })?.properties ?? {});
+    const shape = (s: Spec) => JSON.stringify([s.type, s.enum, s.items?.type]);
+    const different: string[] = [];
+    for (const { personal, shared } of pairs()) {
+      const other = specs(shared);
+      for (const [arg, spec] of Object.entries(specs(personal))) {
+        if (other[arg] && shape(spec) !== shape(other[arg])) different.push(`${shared}.${arg}`);
+      }
+    }
+    expect(different).toEqual([]);
+  });
+
   it("isChecked is no longer one of them, which is what started this", () => {
     expect(propsOf("td_create_shared_checklist_item").has("isChecked")).toBe(true);
     expect(propsOf("td_create_checklist_item").has("isChecked")).toBe(true);

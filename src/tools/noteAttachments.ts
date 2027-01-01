@@ -1,5 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { assertRowExists, tierAttachmentRefusal, safeLoadQuery } from "./pure.js";
+import { assertRowExists, sanitizeAttachmentFilename, tierAttachmentRefusal, safeLoadQuery } from "./pure.js";
 import { readOwnerTier } from "./tierWarning.js";
 import { NonEmptyTrimmedString100, Int } from "@evolu/common";
 import {
@@ -114,14 +114,14 @@ async function uploadNoteAttachment(
     const fileBuffer = readFileSync(uploadPath);
     fileContent = fileBuffer.toString("base64");
     size = fileBuffer.length;
-    filename = args.filename || basename(uploadPath);
+    filename = sanitizeAttachmentFilename(args.filename || basename(uploadPath));
     mimeType = args.mimeType || lookup(filename) || "application/octet-stream";
   } else {
     if (!args.filename) {
       throw new Error("filename is required when using content parameter");
     }
     fileContent = args.content!;
-    filename = args.filename;
+    filename = sanitizeAttachmentFilename(args.filename);
     mimeType = args.mimeType || lookup(filename) || "application/octet-stream";
     size = Math.ceil((fileContent.length * 3) / 4);
   }

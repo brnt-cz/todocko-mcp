@@ -32,12 +32,12 @@ import {
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { basename, dirname } from "path";
 import { lookup } from "mime-types";
-import { safeLoadQuery, effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance, type SharedProjectRefLite, assertValidParent, assertWorklogDuration } from "./pure.js";
+import { safeLoadQuery, sanitizeAttachmentFilename, effectiveCreatedAt, recurrenceDayValue, resolveCompletedAt, type CopiedTask, type MoveWithinInstance, type SharedProjectRefLite, assertValidParent, assertWorklogDuration } from "./pure.js";
 import { resolveSharedOwner, loadSharedProjectRef, logSharedActivity, logSharedTaskChanges, logSharedProjectChanges, OWNER_SECRET_DESCRIPTION } from "./sharedAccess.js";
 import { loadOwnerSideRecords, recordMemberGrant } from "./ownerGrants.js";
 import { resolveVerifiedPermission, effectivePermission } from "../memberVerification.js";
 import { assertTierFeature, readAccountTier } from "./tierWarning.js";
-import { codeForRestoredTask, deleteTaskRows, readTrashState, restoreTaskRows, type WriteRow } from "./taskCascade.js";
+import { codeForRestoredTask, deleteTaskRows, planDeletion, readTrashState, restoreTaskRows, SUBTASKS_PROPERTY, type DeletionPlan, type SubtaskChoice, type WriteRow } from "./taskCascade.js";
 import { tierAttachmentRefusal, tierFeatureRefusal, type TierFeature } from "./pure.js";
 import { createMutationWaiter, assertMutation, assertMaxLength, RichTextString, MAX_RICH_TEXT_LENGTH, resolveDownloadPath, resolveUploadPath, assertAttachmentSize, topPositionForNewTask, defaultTagIdsForProject, assertRowExists, assertValidProjectCode, nextTaskCode, assertTaskCodeForProject, withTaskCodeLock, pickSharedProjectRow } from "./helpers.js";
 
@@ -350,6 +350,7 @@ export const sharedTools: Tool[] = [
         sharedOwnerId: { type: "string", description: "SharedOwner ID from projectRef (required)" },
         ownerSecret: { type: "string", description: OWNER_SECRET_DESCRIPTION },
         id: { type: "string", description: "Task ID (required)" },
+        subtasks: SUBTASKS_PROPERTY,
       },
       required: ["sharedOwnerId", "id"],
     },
@@ -885,6 +886,7 @@ export const sharedTools: Tool[] = [
         sharedOwnerId: { type: "string", description: "SharedOwner ID from projectRef (required)" },
         ownerSecret: { type: "string", description: OWNER_SECRET_DESCRIPTION },
         taskIds: { type: "array", items: { type: "string" }, description: "Task IDs to delete (required)" },
+        subtasks: SUBTASKS_PROPERTY,
       },
       required: ["sharedOwnerId", "taskIds"],
     },
@@ -956,7 +958,13 @@ export const sharedTools: Tool[] = [
         ownerSecret: { type: "string", description: OWNER_SECRET_DESCRIPTION },
         sourceTaskId: { type: "string", description: "Source task ID, the blocker (required)" },
         targetTaskId: { type: "string", description: "Target task ID, the blocked one (required)" },
-        linkType: { type: "string", description: "Link type, defaults to 'blocks'" },
+        // The same list as the personal tool. Without it any text was stored as
+        // a type, and the app shows such a link nowhere. (TODO-112)
+        linkType: {
+          type: "string",
+          enum: ["blocks", "explicit", "mention", "relates", "duplicate"],
+          description: "Link type, as in td_create_task_link (default: 'blocks')",
+        },
       },
       required: ["sharedOwnerId", "sourceTaskId", "targetTaskId"],
     },
@@ -1049,6 +1057,7 @@ export async function handleSharedTool(
         sharedOwnerId: string;
         ownerSecret?: string;
         id: string;
+        subtasks?: SubtaskChoice;
       });
     case "td_list_shared_worklogs":
       return listSharedWorklogs(args as { sharedOwnerId: string; ownerSecret?: string; taskId: string });
@@ -1223,6 +1232,7 @@ export async function handleSharedTool(
         sharedOwnerId: string;
         ownerSecret?: string;
         taskIds: string[];
+        subtasks?: SubtaskChoice;
       });
     case "td_update_shared_worklog":
       return updateSharedWorklog(args as {
@@ -1296,6 +1306,7 @@ async function listSharedProjects(
       permission: p.permission,
       joinedAt: p.joinedAt,
       isArchived: p.isArchived === SQLITE_TRUE,
+      isHiddenFromFilters: p.isHiddenFromFilters === SQLITE_TRUE,
     })),
   };
 }
@@ -1338,6 +1349,8 @@ async function listSharedTasks(
           "task.isOnProduction",
           "task.deploymentStageId",
           "task.assigneeId",
+          "task.parentTaskId",
+          "task.sprintNumber",
           "project.id as projectId",
           "project.name as projectName",
           "project.code as projectCode",
@@ -1385,6 +1398,8 @@ async function listSharedTasks(
         completedAt: t.completedAt,
         isOnProduction: t.isOnProduction === SQLITE_TRUE,
         assigneeId: t.assigneeId,
+        parentTaskId: t.parentTaskId ?? null,
+        sprintNumber: t.sprintNumber ?? null,
         deploymentStage: t.deploymentStageId
           ? {
               id: t.deploymentStageId,
@@ -1629,6 +1644,8 @@ async function updateSharedTask(
     const place = { evolu: projectEvolu, ownerId: sharedOwner.id as string };
     const trash = args.isDeleted === undefined ? null : await readTrashState(place, args.id);
     if (trash && args.isDeleted) {
+      // No way to answer for the sub-tasks here, so a parent is refused.
+      if (!trash.isDeleted) await planDeletion(place, [args.id]);
       updates.deletedAt = trash.deletedAt ?? new Date().toISOString();
       await deleteTaskRows(place, args.id, writeChild);
       store();
@@ -1868,13 +1885,24 @@ async function createSharedTask(
   }
 }
 
+/** Sub-tasks that outlive their parent, stored before the parent goes. */
+async function detachSharedFromParent(projectEvolu: any, sharedOwner: any, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const waiter = createMutationWaiter();
+  for (const id of ids) {
+    assertMutation("detachSharedFromParent", projectEvolu.update("task", { id: id as TaskId, parentTaskId: null } as any, { owner: sharedOwner, onSuccess: waiter.onSuccess, onError: waiter.onError }));
+  }
+  await waiter.waitForLocal();
+}
+
 async function deleteSharedTask(
   args: {
     sharedOwnerId: string;
     ownerSecret?: string;
     id: string;
+    subtasks?: SubtaskChoice;
   }
-) {
+): Promise<{ success: boolean; cascaded: Record<string, number>; deletedSubtasks: number; detachedSubtasks: number; message: string }> {
   const projectEvolu = getProjectEvolu();
   if (!projectEvolu) {
     throw new Error("Project Evolu not initialized");
@@ -1889,6 +1917,15 @@ async function deleteSharedTask(
     // already in the bin counts as absent. (TODO-434)
     await assertRowExists(projectEvolu, "task", args.id, "Task", sharedOwner.id as string, true);
     const task = await loadOwnedRow(projectEvolu, "task", args.id, sharedOwner.id as string, ["title", "name"]);
+
+    // Sub-tasks first, as in td_delete_task. (TODO-112)
+    const plan = await planDeletion({ evolu: projectEvolu, ownerId: sharedOwner.id as string }, [args.id], args.subtasks);
+    const subtaskIds = plan.order.filter((id) => id !== args.id);
+    const fromSubtasks: Record<string, number>[] = [];
+    for (const id of subtaskIds) {
+      fromSubtasks.push((await deleteSharedTask({ sharedOwnerId: args.sharedOwnerId, ownerSecret: args.ownerSecret, id })).cascaded);
+    }
+    await detachSharedFromParent(projectEvolu, sharedOwner, plan.detach);
 
     // One waiter for the cascade and the task: a refused child write is
     // reported, not swallowed while the tool answers success. (TODO-534)
@@ -1915,9 +1952,15 @@ async function deleteSharedTask(
 
     await waiter.waitForSync();
 
+    for (const counts of fromSubtasks) {
+      for (const [table, count] of Object.entries(counts)) cascaded[table] = (cascaded[table] ?? 0) + count;
+    }
+
     return {
       success: true,
       cascaded,
+      deletedSubtasks: subtaskIds.length,
+      detachedSubtasks: plan.detach.length,
       message: "Shared task deleted successfully",
     };
   } finally {
@@ -1944,8 +1987,11 @@ async function listSharedWorklogs(
     const rows = ((await projectEvolu.loadQuery(query)) as any[]).filter(
       (w) => (w.ownerId as string) === (sharedOwner.id as string)
     );
+    const totalMinutes = rows.reduce((sum, w) => sum + ((w.durationMinutes as number) ?? 0), 0);
     return {
       count: rows.length,
+      totalMinutes,
+      totalFormatted: `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`,
       worklogs: rows.map((w) => ({
         id: w.id,
         taskId: w.taskId,
@@ -3110,14 +3156,14 @@ async function uploadSharedNoteAttachment(
     const fileBuffer = readFileSync(uploadPath);
     fileContent = fileBuffer.toString("base64");
     size = fileBuffer.length;
-    filename = args.filename || basename(uploadPath);
+    filename = sanitizeAttachmentFilename(args.filename || basename(uploadPath));
     mimeType = args.mimeType || lookup(filename) || "application/octet-stream";
   } else {
     if (!args.filename) {
       throw new Error("filename is required when using content parameter");
     }
     fileContent = args.content!;
-    filename = args.filename;
+    filename = sanitizeAttachmentFilename(args.filename);
     mimeType = args.mimeType || lookup(filename) || "application/octet-stream";
     size = Math.ceil((fileContent.length * 3) / 4);
   }
@@ -3332,12 +3378,12 @@ async function uploadSharedAttachment(
     const fileBuffer = readFileSync(uploadPath);
     fileContent = fileBuffer.toString("base64");
     size = fileBuffer.length;
-    filename = args.filename || basename(uploadPath);
+    filename = sanitizeAttachmentFilename(args.filename || basename(uploadPath));
     mimeType = args.mimeType || lookup(filename) || "application/octet-stream";
   } else {
     if (!args.filename) throw new Error("filename is required when using content parameter");
     fileContent = args.content!;
-    filename = args.filename;
+    filename = sanitizeAttachmentFilename(args.filename);
     mimeType = args.mimeType || lookup(filename) || "application/octet-stream";
     size = Math.ceil((fileContent.length * 3) / 4);
   }
@@ -3858,7 +3904,7 @@ async function bulkUpdateSharedTasks(
 }
 
 async function bulkDeleteSharedTasks(
-  args: { sharedOwnerId: string; ownerSecret?: string; taskIds: string[] }
+  args: { sharedOwnerId: string; ownerSecret?: string; taskIds: string[]; subtasks?: SubtaskChoice }
 ) {
   await assertTierFeature("hasBulkActions");
   if (!args.taskIds || args.taskIds.length === 0) {
@@ -3867,7 +3913,20 @@ async function bulkDeleteSharedTasks(
 
   // Checked once up front. Inside the loop below a refusal would be caught per
   // task and reported as "skipped", with success: true. (TODO-434)
-  await resolveSharedOwner(args, "write");
+  const sharedOwner = await resolveSharedOwner(args, "write");
+  const projectEvolu = getProjectEvolu();
+  if (!projectEvolu) throw new Error("Project Evolu not initialized");
+
+  // The sub-tasks too, for the same reason.
+  let plan: DeletionPlan;
+  useSharedOwner(sharedOwner);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    plan = await planDeletion({ evolu: projectEvolu, ownerId: sharedOwner.id as string }, args.taskIds, args.subtasks);
+    await detachSharedFromParent(projectEvolu, sharedOwner, plan.detach);
+  } finally {
+    stopUsingSharedOwner(sharedOwner);
+  }
 
   let deletedCount = 0;
   const skipped: string[] = [];
@@ -3876,7 +3935,7 @@ async function bulkDeleteSharedTasks(
   // Reuses deleteSharedTask so the cascade stays in one place. It opens and
   // closes the owner per task, which is slower than one shared window but
   // keeps the two tools from drifting apart.
-  for (const id of args.taskIds) {
+  for (const id of plan.order) {
     try {
       const result = await deleteSharedTask({
         sharedOwnerId: args.sharedOwnerId,
@@ -3895,6 +3954,7 @@ async function bulkDeleteSharedTasks(
     deletedCount,
     skippedCount: skipped.length,
     skippedTaskIds: skipped,
+    detachedSubtasks: plan.detach.length,
     cascaded,
     message: `Deleted ${deletedCount} shared task(s)${skipped.length ? `, skipped ${skipped.length}` : ""}`,
   };

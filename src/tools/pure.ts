@@ -1202,6 +1202,15 @@ export async function assertValidParent(
   }
 }
 
+/**
+ * The name an attachment is stored under: no path parts, never empty. Same as
+ * the app's `sanitizeAttachmentFilename`; its backup merge recognises a file by
+ * the cleaned name, so a raw one came back as a second copy. (TODO-112)
+ */
+export function sanitizeAttachmentFilename(filename: string): string {
+  return filename.replace(/\.\./g, "").replace(/[/\\]/g, "").trim() || "attachment";
+}
+
 /** How long one request to the relay may take. `fetch` alone waits for minutes. (TODO-564) */
 export const RELAY_REQUEST_TIMEOUT_MS = 10_000;
 
