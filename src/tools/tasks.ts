@@ -1,5 +1,5 @@
 import { assertTierFeature } from "./tierWarning.js";
-import { codeForRestoredTask, deleteTaskRows, readTrashState, restoreTaskRows, type WriteRow } from "./taskCascade.js";
+import { codeForRestoredTask, deleteTaskRows, planDeletion, readTrashState, restoreTaskRows, SUBTASKS_PROPERTY, type SubtaskChoice, type WriteRow } from "./taskCascade.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { NonEmptyTrimmedString100, NonEmptyTrimmedString1000, Int } from "@evolu/common";
 import { SQLITE_TRUE, type TaskId, type TagId, type ProjectId, type UserId, type DeploymentStageId, type EvoluInstance, getSyncHealth, getAppOwnerId } from "../evolu.js";
@@ -326,6 +326,7 @@ export const taskTools: Tool[] = [
           items: { type: "string" },
           description: "Array of task IDs to delete (required)",
         },
+        subtasks: SUBTASKS_PROPERTY,
       },
       required: ["taskIds"],
     },
@@ -337,6 +338,7 @@ export const taskTools: Tool[] = [
       type: "object",
       properties: {
         id: { type: "string", description: "Task ID (required)" },
+        subtasks: SUBTASKS_PROPERTY,
       },
       required: ["id"],
     },
@@ -416,9 +418,9 @@ export async function handleTaskTool(
         sprintNumber?: number | null;
       });
     case "td_bulk_delete_tasks":
-      return bulkDeleteTasks(evolu, args as { taskIds: string[] });
+      return bulkDeleteTasks(evolu, args as { taskIds: string[]; subtasks?: SubtaskChoice });
     case "td_delete_task":
-      return deleteTask(evolu, args as { id: string });
+      return deleteTask(evolu, args as { id: string; subtasks?: SubtaskChoice });
     default:
       return undefined;
   }
@@ -1130,6 +1132,8 @@ async function updateTask(
   // `deletedAt`, and takes and returns its rows with it. (TODO-563)
   const trash = args.isDeleted === undefined ? null : await readTrashState({ evolu }, args.id);
   if (trash && args.isDeleted) {
+    // No way to answer for the sub-tasks here, so a parent is refused.
+    if (!trash.isDeleted) await planDeletion({ evolu }, [args.id]);
     updates.deletedAt = trash.deletedAt ?? new Date().toISOString();
     await deleteTaskRows({ evolu }, args.id, writeChild);
     store();
@@ -1404,18 +1408,22 @@ async function bulkUpdateTasks(
 
 async function bulkDeleteTasks(
   evolu: EvoluInstance,
-  args: { taskIds: string[] }
+  args: { taskIds: string[]; subtasks?: SubtaskChoice }
 ) {
   await assertTierFeature("hasBulkActions");
   if (!args.taskIds || args.taskIds.length === 0) {
     throw new Error("taskIds array is required and must not be empty");
   }
 
+  // Before the loop, where a refusal would only count as "skipped".
+  const plan = await planDeletion({ evolu }, args.taskIds, args.subtasks);
+  await detachFromParent(evolu, plan.detach);
+
   let successCount = 0;
   let skippedCount = 0;
 
   const waiter = createMutationWaiter();
-  for (const taskId of args.taskIds) {
+  for (const taskId of plan.order) {
     try {
       // Existence first, for the same reason as the bulk update: deleting an id
       // that is not there would create a tombstone row for a task that never
@@ -1459,11 +1467,22 @@ async function bulkDeleteTasks(
     success: true,
     successCount,
     skippedCount,
+    detachedSubtasks: plan.detach.length,
     message: `Bulk delete complete: ${successCount} deleted, ${skippedCount} skipped`,
   };
 }
 
-async function deleteTask(evolu: EvoluInstance, args: { id: string }) {
+/** Sub-tasks that outlive their parent, stored before the parent goes. */
+async function detachFromParent(evolu: EvoluInstance, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const waiter = createMutationWaiter();
+  for (const id of ids) {
+    assertMutation("detachFromParent", evolu.update("task", { id: id as TaskId, parentTaskId: null } as any, { onSuccess: waiter.onSuccess, onError: waiter.onError }));
+  }
+  await waiter.waitForLocal();
+}
+
+async function deleteTask(evolu: EvoluInstance, args: { id: string; subtasks?: SubtaskChoice }) {
   if (!args.id) {
     throw new Error("id is required");
   }
@@ -1483,6 +1502,13 @@ async function deleteTask(evolu: EvoluInstance, args: { id: string }) {
   }
   const code = (found[0] as any).title as string;
 
+  // Sub-tasks first, each through this same function, so a refused one stops
+  // here and the parent stays.
+  const plan = await planDeletion({ evolu }, [args.id], args.subtasks);
+  const subtaskIds = plan.order.filter((id) => id !== args.id);
+  for (const id of subtaskIds) await deleteTask(evolu, { id });
+  await detachFromParent(evolu, plan.detach);
+
   // Everything that belongs to the task goes with it, attachment content
   // excepted, so a restored task still has its files. (TODO-206, TODO-563)
   const waiter = createMutationWaiter();
@@ -1496,6 +1522,8 @@ async function deleteTask(evolu: EvoluInstance, args: { id: string }) {
 
   return {
     success: true,
+    deletedSubtasks: subtaskIds.length,
+    detachedSubtasks: plan.detach.length,
     message: `Task ${code} deleted successfully`,
   };
 }

@@ -147,3 +147,69 @@ export async function codeForRestoredTask(place: TaskPlace, projectId: string | 
   const tasks = await rows(place, "task", ["title"], (q) => live(q).where("projectId", "=", projectId));
   return nextTaskCode(project.code as string, tasks.map((t) => t.title as string));
 }
+
+/** What to do with the sub-tasks of a task that is being deleted. */
+export type SubtaskChoice = "delete" | "detach";
+export const SUBTASK_CHOICES: readonly SubtaskChoice[] = ["delete", "detach"];
+
+export const SUBTASKS_PROPERTY = {
+  type: "string",
+  enum: [...SUBTASK_CHOICES],
+  description:
+    "What happens to sub-tasks that are not being deleted themselves: 'delete' takes them along, " +
+    "'detach' keeps them as standalone tasks. Required when there are any, otherwise the call is refused.",
+};
+
+interface TaskNode {
+  id: string;
+  title: string | null;
+  parentTaskId: string | null;
+}
+
+export interface DeletionPlan {
+  /** Every task to delete, sub-tasks before their parents. */
+  order: string[];
+  /** Sub-tasks that stay and lose their parent. */
+  detach: string[];
+}
+
+/**
+ * Deleting a parent on its own leaves its sub-tasks pointing at a task in the
+ * bin. The app's board hides sub-tasks by default, so they drop out of sight
+ * without being deleted. The app asks first, and so does this. (TODO-112)
+ */
+export function planDeletionOf(live: readonly TaskNode[], ids: readonly string[], choice?: SubtaskChoice): DeletionPlan {
+  const childrenByParent = new Map<string, TaskNode[]>();
+  for (const task of live) {
+    if (!task.parentTaskId) continue;
+    childrenByParent.set(task.parentTaskId, [...(childrenByParent.get(task.parentTaskId) ?? []), task]);
+  }
+  const wanted = new Set(ids);
+  const left = [...wanted].flatMap((id) => childrenByParent.get(id) ?? []).filter((child) => !wanted.has(child.id));
+
+  if (left.length > 0 && !choice) {
+    const shown = left.slice(0, 5).map((t) => t.title ?? t.id).join(", ");
+    throw new Error(
+      `${left.length} sub-task(s) would be left without their parent (${shown}${left.length > 5 ? ", ..." : ""}). ` +
+        `Nothing was deleted. Call the delete tool with subtasks: "delete" to delete them too, or "detach" to keep them as standalone tasks.`,
+    );
+  }
+
+  const order: string[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const child of childrenByParent.get(id) ?? []) {
+      if (choice === "delete" || wanted.has(child.id)) visit(child.id);
+    }
+    order.push(id);
+  };
+  for (const id of wanted) visit(id);
+  return { order, detach: choice === "detach" ? left.map((t) => t.id) : [] };
+}
+
+export async function planDeletion(place: TaskPlace, ids: readonly string[], choice?: SubtaskChoice): Promise<DeletionPlan> {
+  const live = await rows(place, "task", ["id", "title", "parentTaskId"], (q) => q.where("isDeleted", "is not", SQLITE_TRUE));
+  return planDeletionOf(live as TaskNode[], ids, choice);
+}

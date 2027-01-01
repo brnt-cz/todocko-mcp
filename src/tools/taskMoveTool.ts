@@ -20,7 +20,7 @@ import { handleChecklistItemTool } from "./checklistItems.js";
 import { handleAttachmentTool } from "./attachments.js";
 import { handleTaskLinkTool } from "./taskLinks.js";
 import { handleTagTool } from "./tags.js";
-import { effectiveCreatedAt, nextTaskCode, withTaskCodeLock } from "./pure.js";
+import { sanitizeAttachmentFilename, effectiveCreatedAt, nextTaskCode, withTaskCodeLock } from "./pure.js";
 import { resolveSharedOwner, loadSharedProjectRef } from "./sharedAccess.js";
 import { decideMove, moveRefusalMessage, assigneeAfterMove, type TaskLocation } from "./taskMove.js";
 import {
@@ -521,7 +521,9 @@ async function readContent(evolu: EvoluInstance, side: SideInfo, taskIds: readon
   }
   for (const a of await childRows("attachment", ["filename", "mimeType", "size"])) {
     const task = out.get(a.taskId as string)!;
-    const filename = (a.filename as string) ?? "attachment";
+    // As the copy will be stored, or an older raw name would read as a file
+    // that did not arrive. (TODO-112)
+    const filename = sanitizeAttachmentFilename((a.filename as string) ?? "");
     if (a.size === 0) {
       task.emptyFiles.push(filename);
       continue;
