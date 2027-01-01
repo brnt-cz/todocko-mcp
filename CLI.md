@@ -3,8 +3,11 @@
 Linuxové CLI pro rychlé osobní ovládání Todocko z terminálu – přidat úkol,
 změnit stav, zalogovat čas – bez otevírání webové appky kvůli drobnostem.
 
-Je součástí balíčku `todocko-mcp` a **sdílí stejnou databázi i `TODOCKO_MNEMONIC`
-jako MCP server** – žádná samostatná konfigurace.
+Je součástí balíčku `todocko-mcp` a bere stejný `TODOCKO_MNEMONIC` jako MCP
+server, žádná další konfigurace není potřeba. Data má ve vlastní místní kopii,
+takže může běžet vedle MCP serveru.
+
+**První spuštění** stáhne data z relay. Trvá déle a potřebuje připojení.
 
 ## Instalace
 
@@ -70,6 +73,13 @@ todo today -p TODO
 Po termínu je vždycky nahoře, protože je to jediná skupina, kde čekání už něco
 stálo. Hotový úkol se neobjeví, ať je jeho termín jakkoliv starý.
 
+### `todo show <kód>` a `todo find <text>`
+
+```bash
+todo show TODO-184      # projekt, stav, termíny, odpracovaný čas a popis
+todo find login         # hledá v kódech, názvech a popisech, i v hotových
+```
+
 ### `todo add <název> [volby]`
 Přidá úkol. Bez `-p` použije první projekt.
 
@@ -94,7 +104,10 @@ todo start TODO-184     # → status=in_progress
 todo mv TODO-184 review # backlog | todo | in_progress | review | done | recurring
 #  → ✓ TODO-184  todo → done
 ```
-Úkol se identifikuje **kódem** (`TODO-184`); CLI si ho přeloží na ID.
+Úkol se identifikuje **kódem** (`TODO-184`), na velikosti písmen nezáleží.
+Všechny příkazy fungují i pro sdílené projekty, pokud v nich máš právo zápisu.
+Když stejný kód mají dva úkoly, příkaz skončí chybou a nezmění žádný.
+Opakovaný úkol se po `done` přesune na další termín a CLI ho vypíše.
 `mv` bere i přátelské aliasy: `in-progress`, `inprogress`, `wip` → `in_progress`.
 
 ### Worklog
@@ -118,17 +131,17 @@ todo worklogs TODO-184 --json
 
 ## Chování
 
-**Sync.** Po každé změně CLI počká ~3 s na sync s relay serverem. Když je relay
-nedostupný (offline), vypíše `⚠ uloženo lokálně, sync na relay se nepovedl
-(offline?)` a skončí úspěšně – data jsou lokálně bezpečně uložená a dosyncují se
-při příštím připojení.
+**Sync.** Každý příkaz nejdřív dožene změny z relay a po zápisu počká, až změna
+odejde. Když je relay nedostupný (offline), pracuje s naposledy staženými daty
+a u změny vypíše `⚠ uloženo lokálně, sync na relay se nepovedl (offline?)`.
+Změna se odešle při příštím spuštění s připojením.
 
 **Exit kódy.**
 | Kód | Význam |
 |-----|--------|
 | `0` | úspěch |
 | `1` | uživatelská/business chyba (neznámý kód úkolu, špatný stav, neplatný čas) |
-| `2` | konfigurační chyba (chybí `TODOCKO_MNEMONIC`) |
+| `2` | CLI nemůže začít (chybí `TODOCKO_MNEMONIC`, nepovedlo se první stažení dat, běží jiný `todo`) |
 
 Chyby jdou na `stderr`, data na `stdout` – lze bezpečně pipovat (`todo … --json | jq`).
 
@@ -136,13 +149,11 @@ Chyby jdou na `stderr`, data na `stdout` – lze bezpečně pipovat (`todo … -
 
 ## Omezení (v1)
 
-- Sdílí SQLite soubor s běžícím MCP serverem. Při souběžném zápisu může (vzácně)
-  nastat `SQLITE_BUSY` – v takovém případě příkaz zopakuj.
-- Mimo rozsah: editace popisu úkolu, projekty, štítky, checklist, komentáře,
-  přílohy, dokumentace a daemon režim. Zápis do sdílených projektů taky ne,
-  `list` a `today` je jen čtou.
-- Parita s MCP (161 nástrojů) se nechystá. Většina z nich dává smysl jen jako
-  nástroj pro AI a 161 příkazů v terminálu nikdo nechce.
+- Najednou může běžet jen jeden příkaz `todo`, druhý skončí s hláškou.
+- Mimo rozsah: editace popisu úkolu, zakládání projektů, štítky, checklist,
+  komentáře, přílohy, dokumentace a daemon režim.
+- Parita s MCP (přes 160 nástrojů) se nechystá. Většina z nich dává smysl jen jako
+  nástroj pro AI a tolik příkazů v terminálu nikdo nechce.
 
 ## Architektura
 
@@ -154,17 +165,21 @@ podpora sdílených úkolů tak fungují stejně jako přes MCP.
 src/
   cli.ts                  entrypoint (commander)
   cli/
-    bootstrap.ts          initEvolu + waitForEvolu + waitForSync
-    resolve.ts            kód úkolu → ID (přes td_get_task)
+    env.ts                vlastní databáze a tichý start (TODOCKO_DEBUG=1 ho vypíše)
+    bootstrap.ts          otevření databází a čekání na sync
+    projects.ts           sdílené projekty
+    resolve.ts            kód úkolu → úkol, osobní i sdílený
+    html.ts               popis úkolu jako prostý text
     duration.ts           "1h30m" → minuty
     dates.ts              today/tomorrow/YYYY-MM-DD → YYYY-MM-DD
     status.ts             validace/normalizace stavu
     format.ts             tabulky / barvy / ✓⚠✗
     select.ts             co se vypíše a v jakém pořadí (bez Evolu, testovatelné)
     commands/
-      add.ts  status.ts  worklog.ts  list.ts
+      add.ts  status.ts  worklog.ts  list.ts  show.ts
 ```
 
 Testy: `npm test` (vitest). Čisté helpery (duration, datum, stav, tabulka,
 výběr úkolů) se testují přímo, `list.ts` proti zamockovanému `handleToolCall`,
-protože ten skutečný by při načtení modulu nastartoval databázi.
+protože ten skutečný by při načtení modulu nastartoval databázi. Celé příkazy
+nad živou osobní i sdílenou databází zkouší `commands.live.test.ts`.

@@ -896,6 +896,11 @@ export function getAppOwner(): any {
   return appOwnerForProcess;
 }
 
+/** The file this process keeps its personal data in, or null before initEvolu. */
+export function getDatabasePath(): string | null {
+  return appOwnerForProcess ? getDbPath(appOwnerForProcess) : null;
+}
+
 /**
  * The user's own owner id, or null before initEvolu has run.
  *

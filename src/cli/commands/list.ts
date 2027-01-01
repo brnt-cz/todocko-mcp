@@ -1,17 +1,16 @@
 import type { EvoluInstance } from '../../evolu.js';
 import { handleToolCall } from '../../tools/index.js';
 import { dim, red, yellow, renderTable } from '../format.js';
-import { selectList, selectToday, today, type ListedTask, type TodayReason } from '../select.js';
+import { inProject, selectList, selectToday, today, type ListedTask, type TodayReason } from '../select.js';
+import { sharedProjects } from '../projects.js';
+import { normalizeStatus, STATUS_LABEL, TASK_STATUSES } from '../status.js';
 
 /**
- * How many rows to pull before filtering in JS.
- *
- * The tool applies its limit in SQL, so it runs before anything here. Asking
- * for 50 and then dropping the closed ones would show an empty list to anyone
- * whose 50 most recent tasks are done. The same trap already bit
- * `td_list_shared_tasks`, which reported zero tasks for a project holding 167.
+ * Everything. The tools apply their limit in SQL, before anything here can drop
+ * the closed tasks: with 500 and more done ones first in line, open and overdue
+ * tasks went missing and the list just looked short. (TODO-568)
  */
-const FETCH_LIMIT = 500;
+const NO_LIMIT = Number.MAX_SAFE_INTEGER;
 
 interface RawTask {
   id?: string;
@@ -21,7 +20,7 @@ interface RawTask {
   priority?: string | null;
   deadline?: string | null;
   scheduledDate?: string | null;
-  project?: { code?: string | null } | null;
+  project?: { id?: string; code?: string | null } | null;
 }
 
 function normalise(t: RawTask, shared: boolean): ListedTask {
@@ -51,23 +50,22 @@ async function collect(
 ): Promise<{ tasks: ListedTask[]; sharedFailures: string[] }> {
   const personal = (await handleToolCall(
     'td_list_tasks',
-    { limit: FETCH_LIMIT, ...(opts.status ? { status: opts.status } : {}) },
+    { limit: NO_LIMIT, ...(opts.status ? { status: opts.status } : {}) },
     evolu,
   )) as { tasks?: RawTask[] };
-  const tasks: ListedTask[] = (personal.tasks ?? []).map((t) => normalise(t, false));
+  const { active, movedIds } = await sharedProjects(evolu);
+  const tasks: ListedTask[] = (personal.tasks ?? [])
+    .filter((t) => !t.project?.id || !movedIds.has(t.project.id))
+    .map((t) => normalise(t, false));
   const sharedFailures: string[] = [];
 
   if (!opts.shared) return { tasks, sharedFailures };
 
-  const projects = (await handleToolCall('td_list_shared_projects', {}, evolu)) as {
-    projects?: { sharedOwnerId?: string; code?: string | null; name?: string | null }[];
-  };
-  for (const p of projects.projects ?? []) {
-    if (!p.sharedOwnerId) continue;
+  await Promise.all(active.map(async (p) => {
     try {
       const res = (await handleToolCall(
         'td_list_shared_tasks',
-        { sharedOwnerId: p.sharedOwnerId, limit: FETCH_LIMIT, ...(opts.status ? { status: opts.status } : {}) },
+        { sharedOwnerId: p.sharedOwnerId, limit: NO_LIMIT, ...(opts.status ? { status: opts.status } : {}) },
         evolu,
       )) as { tasks?: RawTask[] };
       for (const t of res.tasks ?? []) tasks.push(normalise(t, true));
@@ -77,18 +75,9 @@ async function collect(
       // short to-do list.
       sharedFailures.push(`${p.code ?? p.name ?? p.sharedOwnerId}: ${(e as Error).message}`);
     }
-  }
+  }));
   return { tasks, sharedFailures };
 }
-
-const STATUS_LABEL: Record<string, string> = {
-  backlog: 'backlog',
-  todo: 'todo',
-  in_progress: 'dělá se',
-  review: 'review',
-  done: 'hotovo',
-  recurring: 'opakuje se',
-};
 
 const REASON_LABEL: Record<TodayReason, string> = {
   overdue: 'po termínu',
@@ -152,8 +141,13 @@ export interface ListOptions {
 
 /** `todo list` */
 export async function cmdList(evolu: EvoluInstance, opts: ListOptions, json: boolean): Promise<number> {
+  const status = opts.status ? normalizeStatus(opts.status) : undefined;
+  if (status === null) {
+    process.stderr.write(red(`✗ Neplatný stav "${opts.status}" (${TASK_STATUSES.join('|')}).`) + '\n');
+    return 1;
+  }
   const { tasks, sharedFailures } = await collect(evolu, {
-    status: opts.status,
+    status,
     shared: opts.shared !== false,
   });
   const limit = opts.limit ? Number(opts.limit) : undefined;
@@ -163,7 +157,7 @@ export async function cmdList(evolu: EvoluInstance, opts: ListOptions, json: boo
   }
   const selected = selectList(tasks, {
     all: opts.all,
-    status: opts.status,
+    status,
     projectCode: opts.project,
     limit,
   });
@@ -173,7 +167,7 @@ export async function cmdList(evolu: EvoluInstance, opts: ListOptions, json: boo
 /** `todo today` */
 export async function cmdToday(evolu: EvoluInstance, opts: ListOptions, json: boolean): Promise<number> {
   const { tasks, sharedFailures } = await collect(evolu, { shared: opts.shared !== false });
-  const scoped = opts.project ? tasks.filter((t) => t.projectCode === opts.project) : tasks;
+  const scoped = opts.project ? tasks.filter((t) => inProject(t, opts.project!)) : tasks;
   const selected = selectToday(scoped);
   return write(selected, sharedFailures, json, 'Na dnešek nic.', (t) =>
     REASON_LABEL[(t as ListedTask & { reason: TodayReason }).reason],

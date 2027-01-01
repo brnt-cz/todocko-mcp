@@ -1,7 +1,7 @@
 import type { EvoluInstance } from '../../evolu.js';
 import { handleToolCall } from '../../tools/index.js';
 import { waitForSync } from '../bootstrap.js';
-import { resolveTask } from '../resolve.js';
+import { resolveTask, toolFor } from '../resolve.js';
 import { parseDuration, formatDuration } from '../duration.js';
 import { ok, warn, fail, dim, renderTable } from '../format.js';
 
@@ -27,13 +27,19 @@ export async function cmdLog(
   }
 
   const res = await handleToolCall(
-    'td_add_worklog',
-    { taskId: task.id, durationMinutes: minutes, ...(description ? { description } : {}) },
+    ...toolFor(task, 'td_add_worklog', 'td_add_shared_worklog', {
+      taskId: task.id,
+      durationMinutes: minutes,
+      ...(description ? { description } : {}),
+    }),
     evolu,
   );
-  const synced = await waitForSync();
+  const synced = await waitForSync(task.sharedOwnerId);
 
-  const list = (await handleToolCall('td_list_worklogs', { taskId: task.id }, evolu)) as {
+  const list = (await handleToolCall(
+    ...toolFor(task, 'td_list_worklogs', 'td_list_shared_worklogs', { taskId: task.id }),
+    evolu,
+  )) as {
     totalFormatted?: string;
   };
 
@@ -55,7 +61,10 @@ export async function cmdWorklogs(evolu: EvoluInstance, code: string, json: bool
     process.stderr.write(fail(`Úkol "${code}" nenalezen.`) + '\n');
     return 1;
   }
-  const list = (await handleToolCall('td_list_worklogs', { taskId: task.id }, evolu)) as {
+  const list = (await handleToolCall(
+    ...toolFor(task, 'td_list_worklogs', 'td_list_shared_worklogs', { taskId: task.id }),
+    evolu,
+  )) as {
     worklogs?: { durationMinutes: number; description: string | null; loggedAt: string; user?: { name?: string } }[];
     totalFormatted?: string;
   };

@@ -563,8 +563,8 @@ What recurring tasks do I have?
 ## Command line (`todo`)
 
 The package also ships a `todo` command line tool for quick personal use from a
-terminal. It shares the same database and the same `TODOCKO_MNEMONIC` as the MCP
-server, and a global install (`npm install -g todocko-mcp`) puts it on your
+terminal. It uses the same `TODOCKO_MNEMONIC` as the MCP server and keeps its own
+local copy of the data, so the two can run side by side. A global install (`npm install -g todocko-mcp`) puts it on your
 `PATH`.
 
 📖 **Full guide: [CLI.md](CLI.md)**
@@ -582,6 +582,10 @@ todo list --no-shared          # skip shared projects, which is faster
 todo add "Fix the login"
 todo add "Fix the login" -p TODO --priority high --scheduled today
 
+# Detail and search
+todo show TODO-160
+todo find login
+
 # Change status (tasks are addressed by their code)
 todo done TODO-160          # status=done
 todo start TODO-160         # status=in_progress
@@ -595,20 +599,20 @@ todo worklogs TODO-160      # worklog table
 todo add "X" --json
 ```
 
-- **Sync:** after a mutation it waits about 3 s for the relay. Offline it prints
-  `⚠ uloženo lokálně` and exits 0, because the data is safe locally either way.
+- **Sync:** every command first catches up with the relay and, after a change,
+  waits until it has left. The first run downloads the data, so it needs a
+  connection and takes longer. Offline it works with the last copy, prints
+  `⚠ uloženo lokálně` after a change and exits 0.
 - **Exit codes:** `0` success, `1` user or business error (unknown code, bad
-  status or duration), `2` configuration (missing mnemonic).
+  status or duration), `2` cannot start (missing mnemonic, first download
+  failed, another `todo` is running).
 - **Colors** only on a TTY and only when `NO_COLOR` is unset.
-- **Reading covers shared projects too.** `todo list` and `todo today` merge
-  the personal instance with every joined shared project; a listing built on
-  the personal one alone would quietly omit part of the work. Skip it with
-  `--no-shared` when speed matters more.
-- **Note:** it runs as its own process against the same SQLite database as the
-  MCP server. A write that collides with the MCP server can rarely raise
-  `SQLITE_BUSY`; repeat the command when it does. Out of scope: editing
-  descriptions, projects, tags, checklists, comments and attachments, plus any
-  writing to shared projects. Parity with the 161 MCP tools is not planned.
+- **Shared projects work in every command**, writing included where you have the
+  right to. `--no-shared` leaves them out of `todo list` and `todo today`.
+- **Note:** it keeps its own copy of the data, so it can run beside the MCP
+  server. Only one `todo` command runs at a time. Out of scope: editing
+  descriptions, creating projects, tags, checklists, comments and attachments.
+  Parity with the MCP tools is not planned.
 
 ## Security
 
@@ -738,13 +742,10 @@ The server ends when its client closes stdin, after the calls already running
 have finished (30 seconds at most). A client that crashed sends no signal, and
 the server used to stay behind holding the lock. (TODO-563)
 
-If you really need a second instance (the `todo` CLI next to the MCP, say), give
-it its own database name:
-```bash
-TODOCKO_INSTANCE=cli todo ...
-```
-It gets `~/.todocko/todocko-cli-<owner>.db`, a separate local copy that
-reconciles with the first one through the relay. Allowed characters are
+If you really need a second instance, give it its own database name in
+`TODOCKO_INSTANCE`. The `todo` CLI does that by itself (`cli`), so it runs beside
+the server. The instance gets `~/.todocko/todocko-<name>-<owner>.db`, a separate
+local copy that reconciles with the first one through the relay. Allowed characters are
 `a-z0-9-`; anything else is dropped and an empty value means the default
 database.
 
@@ -1679,7 +1680,7 @@ Jaké mám opakující se úkoly?
 
 ## Linux CLI (`todo`) (TODO-160)
 
-Vedle MCP serveru je v balíčku i CLI `todo` pro rychlé osobní ovládání z terminálu – sdílí stejnou databázi i `TODOCKO_MNEMONIC` jako MCP. Po `npm link` (nebo globální instalaci) je dostupné jako `todo`.
+Vedle MCP serveru je v balíčku i CLI `todo` pro rychlé osobní ovládání z terminálu – bere stejný `TODOCKO_MNEMONIC` jako MCP a data má ve vlastní místní kopii, takže může běžet vedle něj. Po `npm link` (nebo globální instalaci) je dostupné jako `todo`.
 
 📖 **Podrobný návod: [CLI.md](CLI.md)**
 
@@ -1696,6 +1697,10 @@ todo list --no-shared          # vynechat sdílené projekty, je to rychlejší
 todo add "Opravit login"
 todo add "Opravit login" -p TODO --priority high --scheduled today
 
+# Detail a hledání
+todo show TODO-160
+todo find login
+
 # Změna stavu (identifikace kódem úkolu)
 todo done TODO-160          # status=done
 todo start TODO-160         # status=in_progress
@@ -1709,12 +1714,12 @@ todo worklogs TODO-160      # tabulka worklogů
 todo add "X" --json
 ```
 
-- **Architektura:** `src/cli.ts` (commander) → mapuje argumenty na existující tool handlery (`handleToolCall`), žádná duplicitní business logika. Kód úkolu se překládá na ID přes `td_get_task`.
-- **Sync:** po mutaci čeká ~3 s na relay; když je offline, vypíše `⚠ uloženo lokálně` a skončí s kódem 0 (data jsou lokálně bezpečně).
-- **Exit kódy:** `0` úspěch, `1` user/business chyba (neznámý kód, špatný stav/čas), `2` config (chybí mnemonic).
+- **Architektura:** `src/cli.ts` (commander) → mapuje argumenty na existující tool handlery (`handleToolCall`), žádná duplicitní business logika. Kód úkolu se hledá v osobních i sdílených projektech.
+- **Sync:** každý příkaz nejdřív dožene změny z relay a po zápisu počká, až změna odejde. První spuštění stahuje data, takže potřebuje připojení a trvá déle. Offline pracuje s poslední kopií, po změně vypíše `⚠ uloženo lokálně` a skončí s kódem 0.
+- **Exit kódy:** `0` úspěch, `1` user/business chyba (neznámý kód, špatný stav/čas), `2` nejde začít (chybí mnemonic, nepovedlo se první stažení, běží jiný `todo`).
 - **Barvy** jen v TTY a při nenastaveném `NO_COLOR`.
-- **Čtení pokrývá i sdílené projekty.** `todo list` a `todo today` spojují osobní instanci se všemi připojenými sdílenými projekty; výpis postavený jen na osobní by tiše zamlčel část práce. Volbou `--no-shared` to jde vynechat, když víc záleží na rychlosti.
-- **Pozn.:** běží jako samostatný proces nad stejnou SQLite DB jako MCP; při souběžném zápisu s MCP může (vzácně) nastat `SQLITE_BUSY` – v takovém případě příkaz zopakuj. Mimo rozsah: editace popisu, projekty, štítky, checklist, komentáře a přílohy, a jakýkoliv zápis do sdílených projektů. Parita se 161 nástroji MCP se nechystá.
+- **Sdílené projekty fungují ve všech příkazech**, včetně zápisu, pokud na něj máš právo. `--no-shared` je vynechá z `todo list` a `todo today`.
+- **Pozn.:** najednou může běžet jen jeden příkaz `todo`. Mimo rozsah: editace popisu, zakládání projektů, štítky, checklist, komentáře a přílohy. Parita s nástroji MCP se nechystá.
 
 ## Bezpečnost
 
